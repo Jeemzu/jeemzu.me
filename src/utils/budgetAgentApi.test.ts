@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { budgetChat, reportCapabilityGap } from "./budgetAgentApi";
+import { budgetChat, labelSeries, reportCapabilityGap, validateProposal } from "./budgetAgentApi";
 import { authFetch } from "./authFetch";
 import { emptyBudget } from "../pages/budgetize/types";
 import { computeProjection } from "../pages/budgetize/lib/projection";
@@ -86,18 +86,36 @@ describe("native Budgetize API", () => {
       });
     },
   );
-  it("distinguishes missing dedicated configuration from busy capacity", async () => {
+  it("reports a missing assistant key as not configured without leaking details", async () => {
     vi.mocked(authFetch).mockResolvedValue(
-      new Response(JSON.stringify({ detail: "Set the dedicated key." }), {
+      new Response(JSON.stringify({ detail: "Set BudgetAssistant:OpenAIApiKey." }), {
         status: 503,
       }),
     );
     expect(await call()).toEqual({
       status: "unavailable",
-      message: "Set the dedicated key.",
+      message: "The assistant is not configured.",
     });
-    vi.mocked(authFetch).mockResolvedValue(new Response("", { status: 429 }));
-    expect(await call()).toMatchObject({ status: "busy" });
+  });
+  it("accepts large proposals and the new pay-period operations", async () => {
+    const ops = Array.from({ length: 30 }, (_, index) => ({
+      op: "end_pay_period",
+      rationale: "Job ended.",
+      targetId: "p",
+      periodId: `pay-${index}`,
+      endISO: "2026-10-01",
+    }));
+    const body = { answer: "Review.", intent: "change_request", proposal: { summary: "End.", ops }, capabilityGap: null };
+    vi.mocked(authFetch).mockResolvedValue(new Response(JSON.stringify(body)));
+    expect(await call()).toMatchObject({ status: "ok" });
+  });
+  it("validates proposals and labels through their endpoints", async () => {
+    vi.mocked(authFetch).mockResolvedValue(new Response(JSON.stringify({ proposal: null, dropped: ["conflict"] })));
+    expect(await validateProposal({ summary: "x", ops: [{ op: "remove_bill", rationale: "r", targetId: "b" }] }, budget))
+      .toEqual({ status: "ok", value: { proposal: null, dropped: ["conflict"] } });
+    expect(authFetch).toHaveBeenLastCalledWith(expect.stringContaining("/budget/proposal/validate"), expect.anything());
+    vi.mocked(authFetch).mockResolvedValue(new Response(JSON.stringify({ labels: [{ seriesId: "s" }], dropped: [] })));
+    expect(await labelSeries([], budget, "2026-10-01")).toMatchObject({ status: "error" });
   });
   it("never treats transport failure as success", async () => {
     vi.mocked(authFetch).mockRejectedValue(

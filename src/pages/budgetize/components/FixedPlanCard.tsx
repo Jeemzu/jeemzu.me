@@ -1,11 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import type { BudgetData, PlanSettings, PlanSmoothing } from '../types';
 import type { PlanStatus } from '../lib/planStatus';
 import type { AccountPlan } from '../lib/plan';
 import { formatMoney } from '../lib/money';
-import { parseISODate } from '../lib/recurrence';
+import { formatISODay as day } from '../lib/dates';
 import { buildBankSetup } from '../lib/bankSetup';
 import { MoneyInput } from './inputs';
+import { BankSetupCard } from './BankSetupCard';
 
 interface Props {
   data: BudgetData;
@@ -19,11 +20,6 @@ const SMOOTHING: { value: PlanSmoothing; label: string; title: string }[] = [
   { value: 'top-up', label: 'One-time top-up', title: 'Lowest steady transfers; cover early shortfalls with a one-time deposit' },
   { value: 'raise', label: 'Higher transfers', title: 'Raise transfers so only charges before the first payday need a top-up' },
 ];
-
-function day(iso: string | null): string {
-  const date = iso ? parseISODate(iso) : null;
-  return date ? new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).format(date) : '—';
-}
 
 function AccountSummary({ label, plan }: { label: string; plan: AccountPlan }) {
   return (
@@ -41,7 +37,6 @@ function AccountSummary({ label, plan }: { label: string; plan: AccountPlan }) {
 
 /** Fixed per-paycheck transfers, cushions, and the confirm step that locks them in. */
 export function FixedPlanCard({ data, start, status, onSettings, onConfirm }: Props) {
-  const [copied, setCopied] = useState(false);
   const bankSetup = useMemo(
     () => buildBankSetup(data, start, status.transfers, status.actions),
     [data, start, status],
@@ -49,6 +44,7 @@ export function FixedPlanCard({ data, start, status, onSettings, onConfirm }: Pr
   const settings = data.planSettings;
   const variant = status.plan.variants[settings.smoothing];
   const confirmed = data.confirmedPlan;
+  const reviewPending = data.setupReview?.state === 'pending';
   const changed = !confirmed || data.people.some((person, i) => {
     const current = confirmed.transfers.find((t) => t.personId === person.id);
     const next = variant.transfers[i];
@@ -147,33 +143,21 @@ export function FixedPlanCard({ data, start, status, onSettings, onConfirm }: Pr
         <button
           type="button"
           className="btn primary"
-          disabled={!changed}
-          title={changed ? 'Use these amounts as the transfers set up at the bank' : 'Already in use'}
+          disabled={!changed || reviewPending}
+          title={
+            reviewPending
+              ? 'Accept or fix the difference from recent statements first'
+              : changed
+                ? 'Use these amounts as the transfers set up at the bank'
+                : 'Already in use'
+          }
           onClick={() => onConfirm(settings.smoothing)}
         >
           {confirmed ? 'Update plan' : 'Confirm plan'}
         </button>
       </div>
 
-      {confirmed && bankSetup.text && (
-        <div className="bank-setup">
-          <div className="bank-setup-head">
-            <h4>Bank setup</h4>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => {
-                void navigator.clipboard.writeText(bankSetup.text).then(() => setCopied(true));
-              }}
-            >
-              {copied ? 'Copied' : 'Copy'}
-            </button>
-          </div>
-          <ul className="bank-setup-steps">
-            {bankSetup.text.split('\n').map((line) => <li key={line}>{line}</li>)}
-          </ul>
-        </div>
-      )}
+      {confirmed && <BankSetupCard setup={bankSetup} />}
     </div>
   );
 }

@@ -164,7 +164,7 @@ describe('computeProjection auto-pay lane', () => {
     const { weeks } = computeProjection(autopayData, start, 4, 'suggested', transfers);
     const week4 = weeks[3];
     expect(week4.outflows).toEqual([
-      { kind: 'bill', name: 'Electric', amountCents: 400_00, dateISO: '2026-10-15', source: 'autopay', personId: null },
+      { kind: 'bill', targetId: 'Electric', name: 'Electric', amountCents: 400_00, dateISO: '2026-10-15', source: 'autopay', personId: null },
     ]);
     expect(week4.essentials.outflowCents).toBe(0);
     // Sep 30, Oct 7 and Oct 14 deposit $600 before the Oct 15 charge.

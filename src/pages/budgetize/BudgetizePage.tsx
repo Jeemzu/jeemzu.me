@@ -5,53 +5,44 @@ import {
   useEffect,
   useMemo,
   useReducer,
-  useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { Button, Stack } from "@mui/material";
-import { FaDownload, FaFileExport, FaTableCells, FaUpload } from "react-icons/fa6";
-import ActionSidebar from "../../components/shared/ActionSidebar";
-import SidebarTooltip from "../../components/shared/SidebarTooltip";
-import PageHeading from "../../components/shared/PageHeading";
-import type { DebtPaymentStrategy, MonthRef } from "./types";
-import { emptyBudget, monthlyRecurrence } from "./types";
+import type { MonthlyCheckIn, MonthRef } from "./types";
 import { budgetHistoryReducer, initialHistoryState } from "./state/history";
-import { computeMonthSummary } from "./lib/schedule";
-import { addMonths, monthLabel, toISODate } from "./lib/paydays";
+import { useBudgetPersistence, type Notice } from "./state/useBudgetPersistence";
+import { useUndoShortcuts } from "./state/useUndoShortcuts";
+import { useBudgetFiles } from "./state/useBudgetFiles";
+import { addMonths, toISODate } from "./lib/paydays";
 import { resolveProjectionStart } from "./lib/recurrence";
-import {
-  PROJECTION_RANGES,
-  weeksForRange,
-  type ProjectionRange,
-} from "./lib/projection";
+import { PROJECTION_RANGES, weeksForRange } from "./lib/projection";
 import { createAllocator } from "./lib/allocation";
 import { weekStartWeekday } from "./lib/paySchedule";
 import { computePlanStatus } from "./lib/planStatus";
 import { computeFundingWarnings } from "./lib/warnings";
 import { computeDebtPayoffRecommendation } from "./lib/debtRecommendation";
-import { parseBudgetData, serializeBackup } from "./lib/backup";
-import { downloadBlob } from "./lib/download";
-import { SummaryCards } from "./components/SummaryCards";
-import { CalendarView } from "./components/CalendarView";
-import { UpcomingList } from "./components/UpcomingList";
-import { CategoryBreakdown } from "./components/CategoryBreakdown";
-import { PeopleEditor } from "./components/PeopleEditor";
-import { BillsEditor } from "./components/BillsEditor";
-import { DebtsEditor } from "./components/DebtsEditor";
-import { OverridesEditor } from "./components/OverridesEditor";
-import { OneOffsEditor } from "./components/OneOffsEditor";
-import { ProjectionView } from "./components/ProjectionView";
-import { FixedPlanCard } from "./components/FixedPlanCard";
+import type { ActionTarget } from "./lib/statusView";
 import { DebtPayoffCard } from "./components/DebtPayoffCard";
-import { PersonalSplitCard } from "./components/PersonalSplitCard";
-import { PersonalExpensesEditor } from "./components/PersonalExpensesEditor";
-import { InfoTip } from "./components/InfoTip";
 import { BudgetNotifications, type BudgetNotification } from "./components/BudgetNotifications";
 import { BudgetAssistant } from "./components/BudgetAssistant";
 import { useProjectionRange } from "./components/useProjectionRange";
+import { BudgetShell } from "./shell/BudgetShell";
+import { PlanControls } from "./shell/PlanControls";
+import { ADMIN_VIEWS, useBudgetView } from "./shell/useBudgetView";
+import { StatusView } from "./views/StatusView";
+import { MonthView } from "./views/MonthView";
+import { ProjectionsView, FIXED_PLAN_ANCHOR } from "./views/ProjectionsView";
+import { PersonalView } from "./views/PersonalView";
+import { DataView, INCOME_ANCHOR } from "./views/DataView";
+import { SetupView, SETUP_ANCHOR } from "./views/SetupView";
+import { CheckInView } from "./views/CheckInView";
+import { DetailsHome, DetailsNav } from "./views/DetailsView";
+import { TimelineView } from "./views/TimelineView";
+import { FundingView } from "./views/FundingView";
+import { ScenarioView, type ScenarioSeed } from "./views/ScenarioView";
+import { getBudgetForecast } from "../../utils/budgetForecastApi";
 import { useAuthStore } from "../../stores/authStore";
-import { deleteBudget, loadBudget, saveBudget } from "../../utils/budgetApi";
 import UserAuthModal from "../../components/shared/UserAuthModal";
 import "./budgetize.css";
 
@@ -67,33 +58,22 @@ function currentMonth(): MonthRef {
   return { year: now.getFullYear(), month: now.getMonth() };
 }
 
-interface Notice {
-  kind: "info" | "error";
-  text: string;
+function Frame({ children }: { children: ReactNode }) {
+  return (
+    <div className="budgetize">
+      <div className="app">{children}</div>
+    </div>
+  );
 }
-
-const VIEW_TABS = [
-  { id: "month", label: "This month", tooltip: "View this month's calendar, upcoming payments, and budget summary." },
-  { id: "projections", label: "Projections", tooltip: "View projected balances and account funding plans." },
-  { id: "personal", label: "Personal planning", tooltip: "Plan shared and individual personal expenses and balances." },
-  { id: "data", label: "Edit data", tooltip: "Edit income, people, bills, debts, and one-time entries." },
-  { id: "assistant", label: "Assistant", tooltip: "Chat with the budget assistant and review proposed budget changes." },
-] as const;
-
-type ViewTab = (typeof VIEW_TABS)[number]["id"];
-
-type LoadState = "loading" | "ready" | "error";
 
 export default function BudgetizePage() {
   const { isInitialized } = useAuthStore();
 
   if (!isInitialized) {
     return (
-      <div className="budgetize">
-        <div className="app">
-          <p className="muted">Checking your session…</p>
-        </div>
-      </div>
+      <Frame>
+        <p className="muted">Checking your session…</p>
+      </Frame>
     );
   }
 
@@ -103,64 +83,32 @@ export default function BudgetizePage() {
 function BudgetWorkspace() {
   const { isAuthenticated, role } = useAuthStore();
   const canUseAssistant = isAuthenticated && role === "Admin";
-  const [state, dispatch] = useReducer(
-    budgetHistoryReducer,
-    initialHistoryState,
-  );
+  const [state, dispatch] = useReducer(budgetHistoryReducer, initialHistoryState);
   const [monthRef, setMonthRef] = useState<MonthRef>(currentMonth);
   const [importOpen, setImportOpen] = useState(false);
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [scenarioSeed, setScenarioSeed] = useState<ScenarioSeed | null>(null);
   const [notices, setNotices] = useState<(Notice & { id: string })[]>([]);
   const setNotice = useCallback((notice: Notice) => {
-    setNotices((previous) => [
-      ...previous,
-      { ...notice, id: crypto.randomUUID() },
-    ]);
+    setNotices((previous) => [...previous, { ...notice, id: crypto.randomUUID() }]);
   }, []);
-  const [tab, setTab] = useState<ViewTab>("month");
-  const activeTab = tab === "assistant" && !canUseAssistant ? "month" : tab;
-  const [loadState, setLoadState] = useState<LoadState>("loading");
-  const [loadError, setLoadError] = useState("");
-  // Raw server payload that failed validation; enables backup + reset on the error screen.
-  const [unreadable, setUnreadable] = useState<unknown>(null);
-  const [resetting, setResetting] = useState(false);
-  const [revision, setRevision] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [conflictId, setConflictId] = useState<string | null>(null);
-  const [loginOpen, setLoginOpen] = useState(false);
+  const clearNotices = useCallback(() => setNotices([]), []);
+  const [requestedView, goToView] = useBudgetView();
+  const view = ADMIN_VIEWS.includes(requestedView) && !canUseAssistant ? "status" : requestedView;
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        !(event.ctrlKey || event.metaKey) ||
-        event.altKey ||
-        loadState !== "ready"
-      )
-        return;
-      const target = event.target;
-      if (
-        target instanceof HTMLElement &&
-        (target.matches("input, textarea, select") || target.isContentEditable)
-      )
-        return;
-      const key = event.key.toLowerCase();
-      if (key === "z" || (key === "y" && !event.metaKey)) {
-        event.preventDefault();
-        dispatch({ type: key === "y" || event.shiftKey ? "redo" : "undo" });
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [loadState]);
+  const persistence = useBudgetPersistence({
+    state,
+    dispatch,
+    isAuthenticated,
+    setNotice,
+    onSignedOut: clearNotices,
+  });
+  useUndoShortcuts(dispatch, persistence.loadState === "ready");
 
   const strategy = state.data.debtStrategy;
-  const setStrategy = (next: DebtPaymentStrategy) =>
-    dispatch({ type: "set-debt-strategy", strategy: next });
   const customStartISO = state.data.projectionStartISO;
   const resolvedStartISO = toISODate(resolveProjectionStart(customStartISO));
-  const start = useMemo(
-    () => resolveProjectionStart(resolvedStartISO),
-    [resolvedStartISO],
-  );
+  const start = useMemo(() => resolveProjectionStart(resolvedStartISO), [resolvedStartISO]);
   const startMonth = useMemo<MonthRef>(
     () => ({ year: start.getFullYear(), month: start.getMonth() }),
     [start],
@@ -170,9 +118,7 @@ function BudgetWorkspace() {
     () => weeksForRange(projectionRange, start, weekStartWeekday(state.data.people)),
     [projectionRange, start, state.data.people],
   );
-  const rangeLabel =
-    PROJECTION_RANGES.find((r) => r.value === projectionRange)?.label ??
-    "8 weeks";
+  const rangeLabel = PROJECTION_RANGES.find((r) => r.value === projectionRange)?.label ?? "8 weeks";
 
   useEffect(() => {
     setMonthRef(startMonth);
@@ -187,335 +133,66 @@ function BudgetWorkspace() {
     [state.data, strategy, planStatus],
   );
   const planMonths = useMemo(
-    () =>
-      Array.from({ length: 12 }, (_, i) => addMonths(startMonth, i)),
+    () => Array.from({ length: 12 }, (_, i) => addMonths(startMonth, i)),
     [startMonth],
   );
   const debtRecommendation = useMemo(
-    () =>
-      computeDebtPayoffRecommendation(
-        state.data,
-        start,
-        planStatus.plan,
-        planStatus.transfers,
-        strategy,
-      ),
+    () => computeDebtPayoffRecommendation(state.data, start, planStatus.plan, planStatus.transfers, strategy),
     [state.data, start, planStatus, strategy],
   );
-
-  const summary = useMemo(
-    () =>
-      computeMonthSummary(
-        state.data,
-        monthRef.year,
-        monthRef.month,
-        strategy,
-        allocationFor,
-      ),
-    [state.data, monthRef, strategy, allocationFor],
-  );
-
   const fundingWarnings = useMemo(
     () => computeFundingWarnings(state.data, planStatus),
     [state.data, planStatus],
   );
+  const files = useBudgetFiles(state.data, start, setNotice);
 
-  const load = useCallback(async () => {
-    setLoadState("loading");
-    setConflictId(null);
-    setUnreadable(null);
-    const result = await loadBudget();
-
-    if (result.status === "ok") {
-      const parsed = parseBudgetData(result.data);
-      if (!parsed.ok) {
-        setUnreadable(result.data ?? {});
-        setLoadState("error");
-        setLoadError(`Your saved budget could not be read: ${parsed.error}`);
-        return;
-      }
-      dispatch({ type: "hydrate", data: parsed.data });
-      setRevision(result.revision);
-      setLoadState("ready");
-      return;
-    }
-
-    if (result.status === "empty") {
-      dispatch({ type: "hydrate", data: emptyBudget() });
-      setRevision(null);
-      setLoadState("ready");
-      return;
-    }
-
-    // Editing stays blocked on failure so a later save cannot replace data we never read.
-    setLoadState("error");
-    setLoadError(
-      result.status === "unauthorized"
-        ? "Your session has expired. Sign in again to load your budget."
-        : "Could not reach the server to load your budget.",
-    );
-  }, []);
-
-  useEffect(() => {
-    // Guests edit a blank in-memory budget; there is nothing to fetch.
-    if (!useAuthStore.getState().isAuthenticated) {
-      setLoadState("ready");
-      return;
-    }
-    void load();
-  }, [load]);
-
-  // Kept in a ref so the auth-transition effect reads fresh edits without re-running on every keystroke.
-  const stateRef = useRef(state);
-  useEffect(() => {
-    stateRef.current = state;
-  }, [state]);
-
-  const adoptSignIn = useCallback(async () => {
-    if (!stateRef.current.dirty) {
-      await load();
-      return;
-    }
-    // Guest edits exist — fetch quietly instead of replacing the workspace.
-    const result = await loadBudget();
-    if (result.status === "empty") {
-      setRevision(null);
-      setNotice({
-        kind: "info",
-        text: "Signed in. Choose Save to store your budget.",
-      });
-      return;
-    }
-    if (result.status === "ok") {
-      const keepEdits = window.confirm(
-        "You already have a saved budget. Keep your current edits? Saving will then overwrite the saved budget. Cancel loads the saved budget instead.",
-      );
-      if (keepEdits) {
-        setRevision(result.revision);
-        setNotice({
-          kind: "info",
-          text: "Your edits are kept. Choose Save to overwrite your saved budget.",
-        });
-        return;
-      }
-      const parsed = parseBudgetData(result.data);
-      if (!parsed.ok) {
-        setNotice({
-          kind: "error",
-          text: `Your saved budget could not be read: ${parsed.error}`,
-        });
-        return;
-      }
-      dispatch({ type: "hydrate", data: parsed.data });
-      setRevision(result.revision);
-      return;
-    }
-    setNotice({
-      kind: "error",
-      text: "Could not load your saved budget. Your edits are still here.",
-    });
-  }, [load, setNotice]);
-
-  const wasAuthenticated = useRef(isAuthenticated);
-  useEffect(() => {
-    if (isAuthenticated === wasAuthenticated.current) return;
-    wasAuthenticated.current = isAuthenticated;
-    if (isAuthenticated) {
-      void adoptSignIn();
-      return;
-    }
-    // Signing out clears the budget so it never lingers on a shared screen.
-    dispatch({ type: "hydrate", data: emptyBudget() });
-    setRevision(null);
-    setConflictId(null);
-    setNotices([]);
-    setLoadState("ready");
-  }, [isAuthenticated, adoptSignIn]);
-
-  useEffect(() => {
-    if (!state.dirty) return;
-    const handler = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener("beforeunload", handler);
-    return () => window.removeEventListener("beforeunload", handler);
-  }, [state.dirty]);
-
-  async function handleSave() {
-    if (saving) return;
-    // Captured so edits made during the request stay marked as unsaved.
-    const snapshot = state.data;
-    const parsed = parseBudgetData(snapshot);
-    if (!parsed.ok) {
-      setNotice({ kind: "error", text: parsed.error });
-      return;
-    }
-    setSaving(true);
-    const result = await saveBudget(snapshot, revision);
-    setSaving(false);
-
-    if (result.status === "ok") {
-      setRevision(result.revision);
-      setConflictId(null);
-      dispatch({ type: "mark-saved", data: snapshot });
-      setNotice({ kind: "info", text: "Budget saved." });
-      return;
-    }
-    if (result.status === "conflict") {
-      setConflictId(crypto.randomUUID());
-      return;
-    }
-    setNotice({
-      kind: "error",
-      text:
-        result.status === "unauthorized"
-          ? "Your session has expired, so nothing was saved. Sign in again."
-          : "Could not reach the server, so nothing was saved. Your edits are still here.",
-    });
-  }
-
-  function handleReload() {
-    if (
-      state.dirty &&
-      !window.confirm(
-        "Reloading replaces your unsaved edits with the saved budget. Continue?",
-      )
-    ) {
-      return;
-    }
-    void load();
-  }
-
-  function handleBackupDownload() {
-    const stamp = new Date().toISOString().slice(0, 10);
-    downloadBlob(
-      `budgetize-backup-${stamp}.json`,
-      new Blob([serializeBackup(state.data)], { type: "application/json" }),
-    );
-    setNotice({
-      kind: "info",
-      text: "Backup downloaded. This is a local copy — it does not save to the server.",
-    });
-  }
-
-  async function handleSpreadsheetExport() {
-    try {
-      // Dynamic import keeps the xlsx library out of the main bundle.
-      const { downloadExportWorkbook } =
-        await import("./lib/spreadsheetExport");
-      const stamp = new Date().toISOString().slice(0, 10);
-      downloadExportWorkbook(state.data, start, `budgetize-${stamp}.xlsx`);
-    } catch {
-      setNotice({
-        kind: "error",
-        text: "Could not generate the spreadsheet. Please try again.",
-      });
-    }
-  }
-
-  async function handleTemplateDownload() {
-    try {
-      // Dynamic import keeps the xlsx library out of the main bundle.
-      const { downloadTemplateWorkbook } = await import("./lib/importer");
-      downloadTemplateWorkbook();
-    } catch {
-      setNotice({
-        kind: "error",
-        text: "Could not generate the spreadsheet template. Please try again.",
-      });
-    }
-  }
-
-  function handleUnreadableDownload() {
-    const stamp = new Date().toISOString().slice(0, 10);
-    downloadBlob(
-      `budgetize-unreadable-${stamp}.json`,
-      new Blob([JSON.stringify(unreadable, null, 2)], {
-        type: "application/json",
-      }),
-    );
-  }
-
-  async function handleStartFresh() {
-    if (
-      !window.confirm(
-        "Permanently delete your saved budget from the server and start with an empty one? This cannot be undone.",
-      )
-    ) {
-      return;
-    }
-    setResetting(true);
-    const result = await deleteBudget();
-    setResetting(false);
-
-    if (result.status !== "ok") {
-      setLoadError(
-        result.status === "unauthorized"
-          ? "Your session has expired. Sign in again to delete your saved budget."
-          : "Could not reach the server, so your saved budget was not deleted.",
-      );
-      return;
-    }
-    dispatch({ type: "hydrate", data: emptyBudget() });
-    setRevision(null);
-    setUnreadable(null);
-    setLoadState("ready");
-    setNotice({
-      kind: "info",
-      text: "Saved budget deleted. Import a spreadsheet or add data, then choose Save.",
-    });
-  }
-
-  if (loadState === "loading") {
+  if (persistence.loadState === "loading") {
     return (
-      <div className="budgetize">
-        <div className="app">
-          <p className="muted">Loading your budget…</p>
-        </div>
-      </div>
+      <Frame>
+        <p className="muted">Loading your budget…</p>
+      </Frame>
     );
   }
 
-  if (loadState === "error") {
+  if (persistence.loadState === "error") {
+    const { resetting } = persistence;
     return (
-      <div className="budgetize">
-        <div className="app">
-          <section className="card hero">
-            <h2>Budget unavailable</h2>
-            <p>{loadError}</p>
-            <div className="hero-actions">
-              <button
-                type="button"
-                className="btn primary"
-                onClick={() => void load()}
-                disabled={resetting}
-              >
-                Try again
-              </button>
-              {unreadable !== null && (
-                <>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={handleUnreadableDownload}
-                    disabled={resetting}
-                  >
-                    Download saved data
-                  </button>
-                  <button
-                    type="button"
-                    className="btn danger"
-                    onClick={() => void handleStartFresh()}
-                    disabled={resetting}
-                  >
-                    {resetting
-                      ? "Deleting…"
-                      : "Delete saved budget & start fresh"}
-                  </button>
-                </>
-              )}
-            </div>
-          </section>
-        </div>
-      </div>
+      <Frame>
+        <section className="card hero">
+          <h2>Budget unavailable</h2>
+          <p>{persistence.loadError}</p>
+          <div className="hero-actions">
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => void persistence.load()}
+              disabled={resetting}
+            >
+              Try again
+            </button>
+            {persistence.unreadable !== null && (
+              <>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={persistence.downloadUnreadable}
+                  disabled={resetting}
+                >
+                  Download saved data
+                </button>
+                <button
+                  type="button"
+                  className="btn danger"
+                  onClick={() => void persistence.startFresh()}
+                  disabled={resetting}
+                >
+                  {resetting ? "Deleting…" : "Delete saved budget & start fresh"}
+                </button>
+              </>
+            )}
+          </div>
+        </section>
+      </Frame>
     );
   }
 
@@ -524,11 +201,46 @@ function BudgetWorkspace() {
     state.data.debts.length === 0 &&
     state.data.people.length === 0;
 
+  const openTarget = (target: ActionTarget) =>
+    target === "check-in"
+      ? goToView("check-in")
+      : target === "plan"
+      ? goToView("projections", FIXED_PLAN_ANCHOR)
+      : target === "setup"
+        ? goToView("setup", SETUP_ANCHOR)
+        : goToView("data", INCOME_ANCHOR);
+
+  const recordMonthlyCheckIn = async (checkIn: MonthlyCheckIn): Promise<string | null> => {
+    if (!isAuthenticated) {
+      dispatch({ type: "record-monthly-check-in", checkIn });
+      return null;
+    }
+    const result = await getBudgetForecast(state.data, checkIn.checkedISO);
+    if ("error" in result) return result.error;
+    const forecastPeople = new Map(result.day.people.map((person) => [person.personId, person.balanceCents]));
+    const people = checkIn.people.map((person) => ({
+      ...person,
+      forecastBalanceCents: forecastPeople.get(person.personId) ?? person.forecastBalanceCents,
+    }));
+    const serverCheckIn = {
+      ...checkIn,
+      forecastEssentialsBalanceCents: result.day.essentialsBalanceCents,
+      forecastAutopayBalanceCents: result.day.autopayBalanceCents,
+      people,
+      driftCents:
+        Math.abs(checkIn.essentialsBalanceCents - result.day.essentialsBalanceCents) +
+        Math.abs(checkIn.autopayBalanceCents - result.day.autopayBalanceCents) +
+        people.reduce((sum, person) => sum + Math.abs(person.actualBalanceCents - person.forecastBalanceCents), 0),
+    };
+    dispatch({ type: "record-monthly-check-in", checkIn: serverCheckIn });
+    return null;
+  };
+
   const notifications: BudgetNotification[] = [
-    ...(conflictId
+    ...(persistence.conflictId
       ? [
           {
-            id: `save-conflict:${conflictId}`,
+            id: `save-conflict:${persistence.conflictId}`,
             kind: "error" as const,
             content: (
               <>
@@ -538,14 +250,10 @@ function BudgetWorkspace() {
                   version.
                 </p>
                 <div className="notification-actions">
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={handleBackupDownload}
-                  >
+                  <button type="button" className="btn" onClick={files.downloadBackup}>
                     Export backup
                   </button>
-                  <button type="button" className="btn" onClick={handleReload}>
+                  <button type="button" className="btn" onClick={persistence.reload}>
                     Reload
                   </button>
                 </div>
@@ -554,7 +262,8 @@ function BudgetWorkspace() {
           },
         ]
       : []),
-    ...(!isEmpty
+    // Status already shows these, so they only appear as notifications on detail views.
+    ...(!isEmpty && view !== "status"
       ? fundingWarnings.map((warning) => ({
           id: `funding:${warning.severity}:${warning.message}`,
           kind: warning.severity,
@@ -579,11 +288,7 @@ function BudgetWorkspace() {
           <button
             type="button"
             className="btn ghost"
-            onClick={() =>
-              setNotices((previous) =>
-                previous.filter((entry) => entry.id !== notice.id),
-              )
-            }
+            onClick={() => setNotices((previous) => previous.filter((entry) => entry.id !== notice.id))}
           >
             Dismiss
           </button>
@@ -596,695 +301,268 @@ function BudgetWorkspace() {
     <div
       className="budgetize"
       onFocusCapture={(event) => {
-        if (event.target.matches("input, textarea, select"))
-          dispatch({ type: "begin-edit" });
+        if (event.target.matches("input, textarea, select")) dispatch({ type: "begin-edit" });
       }}
       onBlurCapture={(event) => {
-        if (event.target.matches("input, textarea, select"))
-          dispatch({ type: "end-edit" });
+        if (event.target.matches("input, textarea, select")) dispatch({ type: "end-edit" });
       }}
     >
-      <Stack direction={{ xs: "column", md: "row" }} spacing={3}>
-        <ActionSidebar
-          title="Budgetize tools"
-          sections={[
-            {
-              id: "views",
-              label: "Views",
-              icon: <FaTableCells />,
-              content: (
-                <nav aria-label="Budgetize sections">
-                  {VIEW_TABS.filter(
-                    (entry) => entry.id !== "assistant" || canUseAssistant,
-                  ).map((entry) => (
-                    <SidebarTooltip
-                      key={entry.id}
-                      title={entry.tooltip}
-                    >
-                      <span style={{ display: "block" }}>
-                        <Button
-                          variant="text"
-                          aria-current={activeTab === entry.id ? "page" : undefined}
-                          onClick={() => setTab(entry.id)}
-                        >
-                          {entry.label}
-                        </Button>
-                      </span>
-                    </SidebarTooltip>
-                  ))}
-                </nav>
-              ),
-            },
-            {
-              id: "transfer",
-              label: "Import / export",
-              icon: <FaFileExport />,
-              content: (
-                <>
-                  <SidebarTooltip title="Import an Excel budget workbook or restore a JSON backup.">
-                    <Button
-                      variant="text"
-                      startIcon={<FaUpload />}
-                      onClick={() => setImportOpen(true)}
-                    >
-                      Import…
-                    </Button>
-                  </SidebarTooltip>
-                  <SidebarTooltip title="Download a blank Excel workbook to fill in and import.">
-                    <Button
-                      variant="text"
-                      startIcon={<FaDownload />}
-                      onClick={() => void handleTemplateDownload()}
-                    >
-                      Download template
-                    </Button>
-                  </SidebarTooltip>
-                  <SidebarTooltip title="Download a JSON backup that can restore your budget. This does not save to your account.">
-                    <Button
-                      variant="text"
-                      startIcon={<FaDownload />}
-                      onClick={handleBackupDownload}
-                    >
-                      Export backup
-                    </Button>
-                  </SidebarTooltip>
-                  <SidebarTooltip title="Export every table as a sheet in an Excel workbook for other tools. Use a JSON backup to restore your budget.">
-                    <Button
-                      variant="text"
-                      startIcon={<FaFileExport />}
-                      onClick={() => void handleSpreadsheetExport()}
-                    >
-                      Export spreadsheet
-                    </Button>
-                  </SidebarTooltip>
-                </>
-              ),
-            },
-          ]}
-        />
-        <div className="app workspace">
-          <PageHeading title="Budgetize" />
-          <header className="topbar">
-            <div className="brand">
-              <span className={`save-status${state.dirty ? " dirty" : ""}`}>
-                {!isAuthenticated
-                  ? "Guest mode — sign in to save"
-                  : state.dirty
-                    ? "● Unsaved changes"
-                    : "✓ All changes saved"}
-              </span>
-            </div>
-            <div className="topbar-actions">
-              <button
-                type="button"
-                className="btn"
-                disabled={state.past.length === 0 && !state.editing}
-                title="Undo last budget edit (Ctrl/Cmd+Z outside a field)"
-                onClick={() => dispatch({ type: "undo" })}
-              >
-                Undo
+      <BudgetShell
+        view={view}
+        onView={(next) => goToView(next)}
+        canUseAssistant={canUseAssistant}
+        isAuthenticated={isAuthenticated}
+        dirty={state.dirty}
+        saving={persistence.saving}
+        canUndo={state.past.length > 0 || state.editing}
+        canRedo={state.future.length > 0}
+        onUndo={() => dispatch({ type: "undo" })}
+        onRedo={() => dispatch({ type: "redo" })}
+        onReload={persistence.reload}
+        onSave={() => void persistence.save()}
+        onSignIn={() => setLoginOpen(true)}
+        onImport={() => setImportOpen(true)}
+        onTemplate={() => void files.downloadTemplate()}
+        onBackup={files.downloadBackup}
+        onSpreadsheet={() => void files.exportSpreadsheet()}
+      >
+        {isEmpty && (
+          <section className="card hero">
+            <h2>Welcome!</h2>
+            <p>
+              Import your Excel budget workbook to pull in your bills, debt
+              accounts, and paycheck deposits, or restore a backup (.json).{" "}
+              {isAuthenticated
+                ? "Choose Save to store your budget so you can pick it up on another machine."
+                : "Sign in to save your budget so you can pick it up on another machine."}
+            </p>
+            <div className="hero-actions">
+              <button type="button" className="btn primary" onClick={() => setImportOpen(true)}>
+                Import…
               </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={state.future.length === 0}
-                title="Redo last undone edit (Ctrl/Cmd+Shift+Z outside a field)"
-                onClick={() => dispatch({ type: "redo" })}
-              >
-                Redo
-              </button>
-              {isAuthenticated && (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={handleReload}
-                  disabled={saving}
-                >
-                  Reload
-                </button>
-              )}
-              {isAuthenticated ? (
-                <button
-                  type="button"
-                  className="btn primary"
-                  onClick={() => void handleSave()}
-                  disabled={saving || !state.dirty}
-                >
-                  {saving ? "Saving…" : "Save"}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn primary"
-                  onClick={() => setLoginOpen(true)}
-                >
-                  Sign in to save
-                </button>
-              )}
             </div>
-          </header>
+          </section>
+        )}
 
-          <main>
-            <div
-              className="view-bar"
-              role="group"
-              aria-label="Planning settings"
-            >
-              <div className="strategy-toggle">
-                <span id="strategy-label">Debt payments</span>
-                <div
-                  className="seg"
-                  role="group"
-                  aria-labelledby="strategy-label"
-                >
-                  <button
-                    type="button"
-                    className={strategy === "suggested" ? "active" : ""}
-                    title="Promo payoff amount while a promotion is active, otherwise the minimum"
-                    onClick={() => setStrategy("suggested")}
-                  >
-                    Suggested
-                  </button>
-                  <button
-                    type="button"
-                    className={strategy === "minimum" ? "active" : ""}
-                    title="Always the minimum monthly payment"
-                    onClick={() => setStrategy("minimum")}
-                  >
-                    Minimum
-                  </button>
-                </div>
-              </div>
-              <div className="strategy-toggle">
-                <label htmlFor="projection-start">Plan from</label>
-                <input
-                  id="projection-start"
-                  type="date"
-                  className="text-input"
-                  value={toISODate(start)}
-                  title="Starting balances are as of this date; paychecks, bills, and projections run from here"
-                  onChange={(e) =>
-                    dispatch({
-                      type: "set-projection-start",
-                      iso: e.target.value || null,
-                    })
-                  }
-                />
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    dispatch({ type: "set-projection-start", iso: null });
-                    setMonthRef(currentMonth());
-                  }}
-                >
-                  From Today
-                </button>
-              </div>
-              <div className="strategy-toggle">
-                <label htmlFor="projection-range">Show</label>
-                <select
-                  id="projection-range"
-                  className="select-input"
-                  value={projectionRange}
-                  title="How far ahead the projection and warnings look"
-                  onChange={(e) =>
-                    setProjectionRange(e.target.value as ProjectionRange)
-                  }
-                >
-                  {PROJECTION_RANGES.map((r) => (
-                    <option key={r.value} value={r.value}>
-                      {r.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {isEmpty && (
-              <section className="card hero">
-                <h2>Welcome!</h2>
-                <p>
-                  Import your Excel budget workbook to pull in your bills, debt
-                  accounts, and paycheck deposits, or restore a backup (.json).{" "}
-                  {isAuthenticated
-                    ? "Choose Save to store your budget so you can pick it up on another machine."
-                    : "Sign in to save your budget so you can pick it up on another machine."}
-                </p>
-              </section>
-            )}
-
-            {activeTab === "month" && (
-              <>
-                <section className="month-row">
-                  <div className="month-nav">
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => setMonthRef(addMonths(monthRef, -1))}
-                      aria-label="Previous month"
-                    >
-                      ‹
-                    </button>
-                    <h2>{monthLabel(monthRef)}</h2>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => setMonthRef(addMonths(monthRef, 1))}
-                      aria-label="Next month"
-                    >
-                      ›
-                    </button>
-                    <button
-                      type="button"
-                      className="btn ghost"
-                      onClick={() => setMonthRef(startMonth)}
-                    >
-                      {customStartISO !== null ? "Start" : "Today"}
-                    </button>
-                  </div>
-                  <SummaryCards monthRef={monthRef} summary={summary} />
-                </section>
-
-                <div className="columns">
-                  <section className="card">
-                    <h3>Calendar</h3>
-                    <CalendarView monthRef={monthRef} summary={summary} />
-                  </section>
-                  <aside className="side-col">
-                    <section className="card">
-                      <h3>This month</h3>
-                      <UpcomingList
-                        monthRef={monthRef}
-                        summary={summary}
-                      />
-                    </section>
-                    <section className="card">
-                      <h3>By category</h3>
-                      <CategoryBreakdown categories={summary.categories} />
-                    </section>
-                  </aside>
-                </div>
-              </>
-            )}
-
-            {activeTab === "projections" && (
-              <>
-                <section className="card">
-                  <h3>
-                    {rangeLabel} balance projection
-                    <InfoTip>
-                      Balances at the end of each week; click a week to see each
-                      day. Weeks start on payday, and the first row
-                      covers the start date (today unless “Plan from” is set)
-                      through the day before the next payday. Each paycheck is
-                      carved into auto-pay funding, shared essentials, and a
-                      personal remainder; every bill and debt drafts from the
-                      account it&apos;s flagged “Paid from”. Highlighted rows
-                      include a payday with no pay period, so its
-                      deposits are unknown rather than zero. Hover a “Payments
-                      due” cell for the item list.
-                    </InfoTip>
-                  </h3>
-                  <ProjectionView
-                    data={state.data}
-                    start={start}
-                    weekCount={weekCount}
-                    strategy={strategy}
-                    onSetEssentialsBalance={(cents) =>
-                      dispatch({ type: "set-essentials-balance", cents })
-                    }
-                    onSetAutopayBalance={(cents) =>
-                      dispatch({ type: "set-autopay-balance", cents })
-                    }
-                  />
-                </section>
-                <section className="card">
-                  <h3>Fixed transfers</h3>
-                  <FixedPlanCard
-                    data={state.data}
-                    start={start}
-                    status={planStatus}
-                    onSettings={(patch) =>
-                      dispatch({ type: "set-plan-settings", patch })
-                    }
-                    onConfirm={(smoothing) =>
-                      dispatch({
-                        type: "confirm-plan",
-                        plan: {
-                          confirmedISO: toISODate(new Date()),
-                          smoothing,
-                          transfers: planStatus.plan.variants[smoothing].transfers,
-                        },
-                      })
-                    }
-                  />
-                </section>
-                <PersonalSplitCard
-                  data={state.data}
-                  months={planMonths}
-                  allocationFor={allocationFor}
-                />
-              </>
-            )}
-
-            {activeTab === "personal" && (
-              <>
-                <section className="card">
-                  <h3>
-                    Combined spending plan
-                    <InfoTip>
-                      Expenses are split by each person&apos;s monthly paycheck
-                      remainder after auto-pay and essentials. Missing income
-                      uses an equal split marked with *. Negative remainders
-                      contribute no weight; if all remainders are zero or
-                      negative, the split is equal. Recurring expenses
-                      recalculate shares for each charge month.
-                    </InfoTip>
-                  </h3>
-                  <PersonalExpensesEditor
-                    expenses={state.data.personalExpenses ?? []}
-                    people={state.data.people}
-                    personId={null}
-                    start={start}
-                    allocationFor={allocationFor}
-                    onAdd={(expense) =>
-                      dispatch({ type: "add-personal-expense", expense })
-                    }
-                    onUpdate={(id, patch) =>
-                      dispatch({ type: "update-personal-expense", id, patch })
-                    }
-                    onRemove={(id) =>
-                      dispatch({ type: "remove-personal-expense", id })
-                    }
-                  />
-                </section>
-                <section className="card">
-                  <h3>
-                    {rangeLabel} combined personal projection
-                    <InfoTip>
-                      Personal balances only. In includes paycheck remainders
-                      and personal deposits. Combined plan and own expenses both
-                      reduce the balance. Expand a week for daily balances;
-                      highlighted rows have unknown income or provisional equal
-                      splits.
-                    </InfoTip>
-                  </h3>
-                  <ProjectionView
-                    data={state.data}
-                    start={start}
-                    weekCount={weekCount}
-                    strategy={strategy}
-                    personalPersonId={null}
-                    onSetPersonalBalance={(id, cents) =>
-                      dispatch({
-                        type: "update-person",
-                        id,
-                        patch: { personalBalanceCents: cents },
-                      })
-                    }
-                  />
-                </section>
-                {state.data.people.map((person) => (
-                  <section className="card" key={person.id}>
-                    <h3>{person.name} — personal plan</h3>
-                    <PersonalExpensesEditor
-                      expenses={state.data.personalExpenses ?? []}
-                      people={state.data.people}
-                      personId={person.id}
-                      start={start}
-                      allocationFor={allocationFor}
-                      onAdd={(expense) =>
-                        dispatch({ type: "add-personal-expense", expense })
-                      }
-                      onUpdate={(id, patch) =>
-                        dispatch({ type: "update-personal-expense", id, patch })
-                      }
-                      onRemove={(id) =>
-                        dispatch({ type: "remove-personal-expense", id })
-                      }
-                    />
-                    <ProjectionView
-                      data={state.data}
-                      start={start}
-                      weekCount={weekCount}
-                      strategy={strategy}
-                      personalPersonId={person.id}
-                      onSetPersonalBalance={(id, cents) =>
-                        dispatch({
-                          type: "update-person",
-                          id,
-                          patch: { personalBalanceCents: cents },
-                        })
-                      }
-                    />
-                  </section>
-                ))}
-              </>
-            )}
-
-            {activeTab === "assistant" && canUseAssistant && (
-              <section className="card">
-                <h3>Budget assistant</h3>
-                <BudgetAssistant
-                  data={state.data}
-                  start={start}
-                  weekCount={weekCount}
-                  strategy={strategy}
-                  onApplyProposal={(ops) =>
-                    dispatch({ type: "apply-proposal", ops })
-                  }
-                />
-              </section>
-            )}
-
-            {activeTab === "data" && (
-              <>
-                <section className="card">
-                  <h3>
-                    Income &amp; people
-                    <InfoTip>
-                      Each paycheck is carved into auto-pay, shared essentials,
-                      and whatever is left as personal spending. Dates with no
-                      pay period stay blank in the projection.
-                    </InfoTip>
-                  </h3>
-                  <PeopleEditor
-                    data={state.data}
-                    allocationFor={allocationFor}
-                    onAdd={() =>
-                      dispatch({
-                        type: "add-person",
-                        person: {
-                          id: crypto.randomUUID(),
-                          name: "New person",
-                          payPeriods: [],
-                          personalBalanceCents: 0,
-                        },
-                      })
-                    }
-                    onUpdate={(id, patch) =>
-                      dispatch({ type: "update-person", id, patch })
-                    }
-                    onRemove={(id) => dispatch({ type: "remove-person", id })}
-                  />
-                </section>
-
-                <section className="card">
-                  <h3>Monthly bills</h3>
-                  <BillsEditor
-                    bills={state.data.bills.filter(
-                      (bill) => !bill.isSubscription,
-                    )}
-                    onAdd={() =>
-                      dispatch({
-                        type: "add-bill",
-                        bill: {
-                          id: crypto.randomUUID(),
-                          name: "New bill",
-                          amountCents: 0,
-                          dueDay: 1,
-                          paidFrom: "shared",
-                          ...monthlyRecurrence(),
-                        },
-                      })
-                    }
-                    onUpdate={(id, patch) =>
-                      dispatch({ type: "update-bill", id, patch })
-                    }
-                    onRemove={(id) => dispatch({ type: "remove-bill", id })}
-                  />
-                </section>
-
-                <section className="card">
-                  <h3>
-                    Subscriptions
-                    <InfoTip>
-                      Subscriptions use the same schedules, funding, and
-                      calculations as monthly bills.
-                    </InfoTip>
-                  </h3>
-                  <BillsEditor
-                    section="subscriptions"
-                    bills={state.data.bills.filter(
-                      (bill) => bill.isSubscription,
-                    )}
-                    onAdd={() =>
-                      dispatch({
-                        type: "add-bill",
-                        bill: {
-                          id: crypto.randomUUID(),
-                          name: "New subscription",
-                          isSubscription: true,
-                          amountCents: 0,
-                          dueDay: 1,
-                          paidFrom: "shared",
-                          ...monthlyRecurrence(),
-                        },
-                      })
-                    }
-                    onUpdate={(id, patch) =>
-                      dispatch({ type: "update-bill", id, patch })
-                    }
-                    onRemove={(id) => dispatch({ type: "remove-bill", id })}
-                  />
-                </section>
-
-                <section className="card">
-                  <h3>Debt accounts</h3>
-                  <DebtsEditor
-                    debts={state.data.debts}
-                    strategy={strategy}
-                    asOf={start}
-                    onAdd={() =>
-                      dispatch({
-                        type: "add-debt",
-                        debt: {
-                          id: crypto.randomUUID(),
-                          name: "New debt",
-                          balanceCents: 0,
-                          minPaymentCents: 0,
-                          suggestedPaymentCents: null,
-                          hasPromotion: false,
-                          interestRateBps: null,
-                          promoEndISO: null,
-                          postPromoRateBps: null,
-                          dueDay: 1,
-                          paidFrom: "autopay",
-                          ...monthlyRecurrence(),
-                        },
-                      })
-                    }
-                    onUpdate={(id, patch) =>
-                      dispatch({ type: "update-debt", id, patch })
-                    }
-                    onRemove={(id) => dispatch({ type: "remove-debt", id })}
-                  />
-                </section>
-
-                <div className="card-row">
-                  <section className="card">
-                    <h3>
-                      Temporary changes
-                      <InfoTip>
-                        Pause or re-price a bill or debt for a stretch of time.
-                        The item itself stays as it is and resumes on its own
-                        once the range ends.
-                      </InfoTip>
-                    </h3>
-                    <OverridesEditor
-                      overrides={state.data.overrides}
-                      bills={state.data.bills}
-                      debts={state.data.debts}
-                      onAdd={(override) =>
-                        dispatch({ type: "add-override", override })
-                      }
-                      onUpdate={(id, patch) =>
-                        dispatch({ type: "update-override", id, patch })
-                      }
-                      onRemove={(id) =>
-                        dispatch({ type: "remove-override", id })
-                      }
-                    />
-                  </section>
-
-                  <section className="card">
-                    <h3>One-time entries</h3>
-                    <OneOffsEditor
-                      oneOffs={state.data.oneOffs}
-                      people={state.data.people}
-                      onAdd={(event) =>
-                        dispatch({ type: "add-one-off", event })
-                      }
-                      onUpdate={(id, patch) =>
-                        dispatch({ type: "update-one-off", id, patch })
-                      }
-                      onRemove={(id) =>
-                        dispatch({ type: "remove-one-off", id })
-                      }
-                    />
-                  </section>
-                </div>
-              </>
-            )}
-          </main>
-
-          {createPortal(
-            <div className="budgetize budgetize-portal">
-              <BudgetNotifications messages={notifications} />
-            </div>,
-            document.body,
-          )}
-
-          {/* Portaled out of the app's zIndex:1 content box so it can sit above the sticky nav. */}
-          {importOpen &&
-            createPortal(
-              <div className="budgetize budgetize-portal">
-                <Suspense
-                  fallback={
-                    <div className="overlay">
-                      <div className="modal modal-loading">
-                        Loading importer…
-                      </div>
-                    </div>
-                  }
-                >
-                  <ImportWizard
-                    dirty={state.dirty}
-                    hasData={!isEmpty}
-                    onImport={(payload) => {
-                      dispatch({ type: "import-data", payload });
-                      const parts = [
-                        payload.bills && `${payload.bills.length} bills`,
-                        payload.debts && `${payload.debts.length} debts`,
-                        payload.people && `${payload.people.length} people`,
-                      ].filter(Boolean);
-                      setNotice({
-                        kind: "info",
-                        text: `Imported ${parts.join(", ")} from spreadsheet. Choose Save to store it.`,
-                      });
-                    }}
-                    onRestore={(data) => {
-                      dispatch({ type: "restore", data });
-                      setNotice({
-                        kind: "info",
-                        text: `Backup loaded: ${data.bills.length} bills, ${data.debts.length} debts, ${data.people.length} people. Choose Save to store it.`,
-                      });
-                    }}
-                    onClose={() => setImportOpen(false)}
-                  />
-                </Suspense>
-              </div>,
-              document.body,
-            )}
-
-          <UserAuthModal
-            open={loginOpen}
-            onClose={() => setLoginOpen(false)}
-            defaultTab="login"
+        {view !== "status" && (
+          <PlanControls
+            strategy={strategy}
+            onStrategy={(next) => dispatch({ type: "set-debt-strategy", strategy: next })}
+            start={start}
+            onStart={(iso) => {
+              dispatch({ type: "set-projection-start", iso });
+              if (iso === null) setMonthRef(currentMonth());
+            }}
+            range={projectionRange}
+            onRange={setProjectionRange}
           />
-        </div>
-      </Stack>
+        )}
+
+        {view === "status" && !isEmpty && (
+          <StatusView data={state.data} start={start} status={planStatus} onOpen={openTarget} />
+        )}
+
+        {view === "details" && (
+          <DetailsHome onSelect={(next) => goToView(next)} />
+        )}
+
+        {(view === "month" || view === "projections" || view === "personal" || view === "data") && (
+          <DetailsNav view={view} onSelect={(next) => goToView(next)} />
+        )}
+
+        {view === "timeline" && (
+          <TimelineView
+            data={state.data}
+            status={planStatus}
+            onScenario={(seed) => {
+              setScenarioSeed(seed);
+              goToView("scenario");
+            }}
+            onDetails={(entry) => {
+              if (entry.kind === "personal-expense") {
+                const anchor = entry.personalExpenseScope === "combined"
+                  ? "personal-expenses:combined"
+                  : `personal-expenses:${entry.personId ?? ""}`;
+                goToView("personal", anchor);
+              } else {
+                goToView("data", "one-off-entries");
+              }
+            }}
+          />
+        )}
+
+        {view === "funding" && (
+          <FundingView
+            data={state.data}
+            start={start}
+            allocationFor={allocationFor}
+            status={planStatus}
+            onDetails={() => goToView("data")}
+          />
+        )}
+
+        {view === "scenario" && (
+          <ScenarioView
+            data={state.data}
+            start={start}
+            strategy={strategy}
+            baseline={planStatus}
+            seed={scenarioSeed}
+            onApply={(scenario, amountCents) => {
+              if (scenario.kind === "bill") {
+                dispatch({ type: "update-bill", id: scenario.id, patch: { amountCents } });
+              } else {
+                const debt = state.data.debts.find((item) => item.id === scenario.id);
+                if (!debt) return;
+                dispatch({
+                  type: "update-debt",
+                  id: scenario.id,
+                  patch: strategy === "suggested" && debt.hasPromotion
+                    ? { suggestedPaymentCents: amountCents }
+                    : { minPaymentCents: amountCents },
+                });
+              }
+              setScenarioSeed(null);
+              goToView("data");
+            }}
+          />
+        )}
+
+        {view === "month" && (
+          <MonthView
+            data={state.data}
+            strategy={strategy}
+            allocationFor={allocationFor}
+            monthRef={monthRef}
+            onMonth={setMonthRef}
+            startMonth={startMonth}
+            hasCustomStart={customStartISO !== null}
+          />
+        )}
+
+        {view === "projections" && (
+          <ProjectionsView
+            data={state.data}
+            start={start}
+            weekCount={weekCount}
+            rangeLabel={rangeLabel}
+            strategy={strategy}
+            planStatus={planStatus}
+            allocationFor={allocationFor}
+            planMonths={planMonths}
+            dispatch={dispatch}
+          />
+        )}
+
+        {view === "personal" && (
+          <PersonalView
+            data={state.data}
+            start={start}
+            weekCount={weekCount}
+            rangeLabel={rangeLabel}
+            strategy={strategy}
+            allocationFor={allocationFor}
+            dispatch={dispatch}
+          />
+        )}
+
+        {view === "data" && (
+          <DataView
+            data={state.data}
+            start={start}
+            strategy={strategy}
+            allocationFor={allocationFor}
+            dispatch={dispatch}
+          />
+        )}
+
+        {view === "setup" && (
+          <SetupView
+            data={state.data}
+            start={start}
+            weekCount={weekCount}
+            strategy={strategy}
+            today={toISODate(new Date())}
+            dispatch={dispatch}
+          />
+        )}
+
+        {view === "check-in" && (
+          <CheckInView
+            data={state.data}
+            status={planStatus}
+            todayISO={toISODate(new Date())}
+            isAuthenticated={isAuthenticated}
+            onRecord={recordMonthlyCheckIn}
+            onAlerts={(enabled) => dispatch({
+              type: "set-action-alerts",
+              enabled,
+              enabledOnISO: toISODate(new Date()),
+            })}
+          />
+        )}
+
+        {view === "assistant" && (
+          <section className="card">
+            <h3>Budget assistant</h3>
+            <BudgetAssistant
+              data={state.data}
+              start={start}
+              weekCount={weekCount}
+              strategy={strategy}
+              onApplyProposal={(ops) => dispatch({ type: "apply-proposal", ops })}
+            />
+          </section>
+        )}
+      </BudgetShell>
+
+      {createPortal(
+        <div className="budgetize budgetize-portal">
+          <BudgetNotifications messages={notifications} />
+        </div>,
+        document.body,
+      )}
+
+      {importOpen &&
+        createPortal(
+          <div className="budgetize budgetize-portal">
+            <Suspense
+              fallback={
+                <div className="overlay">
+                  <div className="modal modal-loading">Loading importer…</div>
+                </div>
+              }
+            >
+              <ImportWizard
+                dirty={state.dirty}
+                hasData={!isEmpty}
+                onImport={(payload) => {
+                  dispatch({ type: "import-data", payload });
+                  const parts = [
+                    payload.bills && `${payload.bills.length} bills`,
+                    payload.debts && `${payload.debts.length} debts`,
+                    payload.people && `${payload.people.length} people`,
+                  ].filter(Boolean);
+                  setNotice({
+                    kind: "info",
+                    text: `Imported ${parts.join(", ")} from spreadsheet. Choose Save to store it.`,
+                  });
+                }}
+                onRestore={(data) => {
+                  dispatch({ type: "restore", data });
+                  setNotice({
+                    kind: "info",
+                    text: `Backup loaded: ${data.bills.length} bills, ${data.debts.length} debts, ${data.people.length} people. Choose Save to store it.`,
+                  });
+                }}
+                onClose={() => setImportOpen(false)}
+              />
+            </Suspense>
+          </div>,
+          document.body,
+        )}
+
+      <UserAuthModal open={loginOpen} onClose={() => setLoginOpen(false)} defaultTab="login" />
     </div>
   );
 }

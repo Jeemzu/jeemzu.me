@@ -118,4 +118,29 @@ describe('applyProposal', () => {
     expect(next.essentialsBalanceCents).toBe(123_45);
     expect(next.people[0].personalBalanceCents).toBe(10_00);
   });
+
+  it('ends the old pay period and starts a new one, and ends a bill with a category', () => {
+    const start = budget();
+    const periodId = start.people[0].payPeriods[0].id;
+    const next = applyProposal(start, [
+      { op: 'end_pay_period', rationale: 'Raise.', targetId: 'p1', periodId, endISO: '2026-05-31' },
+      {
+        op: 'add_pay_period',
+        rationale: 'Raise.',
+        targetId: 'p1',
+        name: 'Acme',
+        cadence: 'semimonthly',
+        anchorISO: '2026-06-01',
+        payDays: [15, 1],
+        perPaycheckCents: 600_00,
+      },
+      { op: 'update_bill', rationale: 'Moved.', targetId: 'rent', endISO: '2026-06-30', category: 'rent' },
+    ]);
+
+    const periods = next.people[0].payPeriods;
+    expect(periods.find((p) => p.id === periodId)?.endISO).toBe('2026-05-31');
+    expect(periods.at(-1)).toMatchObject({ label: 'Acme', anchorISO: '2026-06-01', payDays: [1, 15], endISO: null });
+    expect(next.bills[0]).toMatchObject({ endISO: '2026-06-30', category: 'rent' });
+    expect(computeMonthSummary(next, 2026, 6).billsTotalCents).toBe(0);
+  });
 });

@@ -76,6 +76,7 @@ function applyOne(data: BudgetData, op: BudgetOp): BudgetData {
             ...monthlyRecurrence(),
             id: crypto.randomUUID(),
             name: op.name,
+            ...(op.category ? { category: op.category } : {}),
             amountCents: op.amountCents,
             dueDay: op.dueDay,
             paidFrom: op.paidFrom ?? 'shared',
@@ -96,6 +97,7 @@ function applyOne(data: BudgetData, op: BudgetOp): BudgetData {
                 ...bill,
                 ...definedOnly({
                   name: op.name,
+                  category: op.category,
                   amountCents: op.amountCents,
                   dueDay: op.dueDay,
                   paidFrom: op.paidFrom,
@@ -170,6 +172,46 @@ function applyOne(data: BudgetData, op: BudgetOp): BudgetData {
         ),
       };
     }
+
+    case 'add_pay_period': {
+      if (!op.cadence || !op.anchorISO || op.perPaycheckCents === undefined) return data;
+      const period = {
+        id: crypto.randomUUID(),
+        label: op.name ?? '',
+        cadence: op.cadence,
+        anchorISO: op.anchorISO,
+        endISO: op.endISO ?? null,
+        payDays: [...(op.payDays ?? [])].sort((a, b) => a - b),
+        perPaycheckCents: op.perPaycheckCents,
+      };
+      return {
+        ...data,
+        people: data.people.map((person) =>
+          person.id === op.targetId
+            ? {
+                ...person,
+                payPeriods: [...person.payPeriods, period].sort((a, b) => a.anchorISO.localeCompare(b.anchorISO)),
+              }
+            : person,
+        ),
+      };
+    }
+
+    case 'end_pay_period':
+      if (!op.endISO) return data;
+      return {
+        ...data,
+        people: data.people.map((person) =>
+          person.id === op.targetId
+            ? {
+                ...person,
+                payPeriods: person.payPeriods.map((period) =>
+                  period.id === op.periodId ? { ...period, endISO: op.endISO ?? null } : period,
+                ),
+              }
+            : person,
+        ),
+      };
 
     case 'set_balance': {
       if (op.amountCents === undefined) return data;

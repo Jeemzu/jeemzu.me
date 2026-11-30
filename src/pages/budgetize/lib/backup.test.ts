@@ -149,6 +149,65 @@ describe('backup roundtrip', () => {
     expect(result.data.confirmedPlan?.transfers.map((t) => t.personId)).toEqual(['p1']);
   });
 
+  it('round-trips bill categories, life events and the setup review', () => {
+    const data: BudgetData = {
+      ...sample,
+      bills: [{ ...sample.bills[0], category: 'rent' }, sample.bills[1]],
+      lifeEvents: [{ id: 'e1', dateISO: '2026-05-01', kind: 'move', note: 'Moved apartments', personId: null }],
+      setupReview: { state: 'pending', checkedISO: '2026-06-01', driftCents: 12_00 },
+    };
+    expect(parseBackup(serializeBackup(data))).toEqual({ ok: true, data });
+    expect(parseBudgetData({ ...data, bills: [{ ...data.bills[0], category: 'Rent!' }] }))
+      .toMatchObject({ ok: false, error: expect.stringContaining('category') });
+  });
+
+  it('round-trips monthly check-ins and the explicit alert preference', () => {
+    const data: BudgetData = {
+      ...sample,
+      actionAlertsEnabled: true,
+      actionAlertsEnabledOnISO: '2027-01-15',
+      checkIns: [{
+        id: 'check-1',
+        checkedISO: '2027-02-15',
+        essentialsBalanceCents: 90_00,
+        autopayBalanceCents: 80_00,
+        forecastEssentialsBalanceCents: 100_00,
+        forecastAutopayBalanceCents: 85_00,
+        people: [{
+          personId: 'p1',
+          personName: 'Courtney',
+          actualBalanceCents: 25_00,
+          forecastBalanceCents: 30_00,
+        }],
+        driftCents: 20_00,
+      }],
+    };
+    expect(parseBackup(serializeBackup(data))).toEqual({ ok: true, data });
+  });
+
+  it('defaults older backups to no check-ins and disabled action alerts', () => {
+    const legacy = JSON.parse(JSON.stringify(sample));
+    delete legacy.checkIns;
+    delete legacy.actionAlertsEnabled;
+    delete legacy.actionAlertsEnabledOnISO;
+    const result = parseBackup(JSON.stringify({ app: 'budgetize-me', version: 11, data: legacy }));
+    if (!result.ok) throw new Error(result.error);
+    expect(result.data.checkIns).toEqual([]);
+    expect(result.data.actionAlertsEnabled).toBe(false);
+    expect(result.data.actionAlertsEnabledOnISO).toBeNull();
+  });
+
+  it('defaults version 10 backups to no life events or setup review', () => {
+    const legacy = JSON.parse(JSON.stringify(sample));
+    delete legacy.lifeEvents;
+    delete legacy.setupReview;
+    const result = parseBackup(JSON.stringify({ app: 'budgetize-me', version: 10, data: legacy }));
+    if (!result.ok) throw new Error(result.error);
+    expect(result.data.lifeEvents).toEqual([]);
+    expect(result.data.setupReview).toBeNull();
+    expect(result.data.bills[0]).not.toHaveProperty('category');
+  });
+
   it('generates ids for entries missing them', () => {
     const json = serializeBackup(sample);
     const raw = JSON.parse(json);

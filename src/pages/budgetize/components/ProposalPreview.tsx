@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import type { BudgetData, DebtPaymentStrategy } from '../types';
 import type { BudgetOp, BudgetProposal } from '../../../utils/budgetAgentApi';
 import { computeProjection } from '../lib/projection';
@@ -13,6 +13,9 @@ interface Props {
   proposal: BudgetProposal;
   onApply: (ops: BudgetOp[]) => void;
   onDiscard: () => void;
+  /** Extra checks shown above the actions, such as the statement history replay. */
+  children?: ReactNode;
+  applyDisabled?: boolean;
 }
 
 function fmtISO(iso: string): string {
@@ -47,7 +50,15 @@ function describeOp(op: BudgetOp, data: BudgetData): string {
     case 'remove_one_off':
       return 'Remove a one-time entry';
     case 'add_bill':
-      return `Add bill "${op.name}" of ${formatMoney(op.amountCents ?? 0)} on day ${op.dueDay} (${op.paidFrom}, ${op.frequency ?? 'monthly'}${op.anchorISO ? `, anchor ${op.anchorISO}` : ''})`;
+      return `Add bill "${op.name}" of ${formatMoney(op.amountCents ?? 0)} on day ${op.dueDay} (${[
+        op.paidFrom,
+        op.frequency ?? 'monthly',
+        op.category,
+        op.anchorISO ? `anchor ${op.anchorISO}` : '',
+        op.startISO ? `from ${fmtISO(op.startISO)}` : '',
+        op.endISO ? `until ${fmtISO(op.endISO)}` : '',
+        op.confirmedConcurrent ? 'alongside existing' : '',
+      ].filter(Boolean).join(', ')})`;
     case 'update_bill': {
       const bill = data.bills.find((item) => item.id === op.targetId);
       const changes = [
@@ -55,6 +66,10 @@ function describeOp(op: BudgetOp, data: BudgetData): string {
         op.dueDay !== undefined ? `day ${bill?.dueDay ?? '?'} → ${op.dueDay}` : '',
         op.frequency ? `frequency → ${op.frequency}` : '',
         op.anchorISO ? `anchor → ${op.anchorISO}` : '',
+        op.name ? `name → ${op.name}` : '',
+        op.category ? `category → ${op.category}` : '',
+        op.startISO ? `starts ${fmtISO(op.startISO)}` : '',
+        op.endISO ? `ends ${fmtISO(op.endISO)}` : '',
       ].filter(Boolean);
       return `Update ${billName(op.targetId)}${changes.length ? `: ${changes.join(', ')}` : ''}`;
     }
@@ -64,6 +79,12 @@ function describeOp(op: BudgetOp, data: BudgetData): string {
       return `Update ${debtName(op.targetId)}`;
     case 'update_person':
       return `Update ${personName(op.targetId)}'s paycheck split`;
+    case 'add_pay_period':
+      return `Add ${personName(op.targetId)}'s ${op.cadence} pay${op.name ? ` from ${op.name}` : ''} of ${formatMoney(op.perPaycheckCents ?? 0)} from ${op.anchorISO ? fmtISO(op.anchorISO) : '?'}${op.endISO ? ` until ${fmtISO(op.endISO)}` : ''}`;
+    case 'end_pay_period': {
+      const period = data.people.find((p) => p.id === op.targetId)?.payPeriods.find((p) => p.id === op.periodId);
+      return `End ${personName(op.targetId)}'s pay${period?.label ? ` from ${period.label}` : ''} on ${op.endISO ? fmtISO(op.endISO) : '?'}`;
+    }
     case 'set_balance':
       return `Set the ${op.balanceTarget === 'personal' ? `${personName(op.targetId)} personal` : op.balanceTarget} balance to ${formatMoney(op.amountCents ?? 0)}`;
     default:
@@ -71,7 +92,7 @@ function describeOp(op: BudgetOp, data: BudgetData): string {
   }
 }
 
-export function ProposalPreview({ data, start, weekCount, strategy, proposal, onApply, onDiscard }: Props) {
+export function ProposalPreview({ data, start, weekCount, strategy, proposal, onApply, onDiscard, children, applyDisabled }: Props) {
   // Runs the exact code the Apply button will, so the forecast shown is the one you get.
   const { rows, anyChange } = useMemo(() => {
     const before = computeProjection(data, start, weekCount, strategy);
@@ -165,8 +186,10 @@ export function ProposalPreview({ data, start, weekCount, strategy, proposal, on
         </p>
       )}
 
+      {children}
+
       <div className="proposal-actions">
-        <button type="button" className="btn primary" onClick={() => onApply(proposal.ops)}>
+        <button type="button" className="btn primary" disabled={applyDisabled} onClick={() => onApply(proposal.ops)}>
           Apply {proposal.ops.length === 1 ? 'change' : `all ${proposal.ops.length} changes`}
         </button>
         <button type="button" className="btn" onClick={onDiscard}>

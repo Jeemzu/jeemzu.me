@@ -38,10 +38,6 @@ export function BudgetAssistant({ data, start, weekCount, strategy, onApplyPropo
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
-  const [files, setFiles] = useState<File[]>([]);
-  const [consent, setConsent] = useState(false);
-  const [statementError, setStatementError] = useState('');
-  const fileRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
   // Recomputed from the live working copy, so unsaved edits go to the assistant too.
@@ -95,34 +91,6 @@ export function BudgetAssistant({ data, start, weekCount, strategy, onApplyPropo
       void reportCapabilityGap(gap).then((saved) =>
         setTurns((prev) => prev.map((turn) => turn.gap === gap ? { ...turn, gapSaved: saved } : turn)),
       );
-    }
-  };
-
-  const analyzeStatements = async () => {
-    if (!files.length || !consent || loading) return;
-    setStatementError('');
-    setLoading(true);
-    try {
-      const { prepareStatements } = await import('../lib/statement');
-      const statement = await prepareStatements(files);
-      setTurns((prev) => [...prev, { role: 'user', content: 'Analyze my statements for recurring bills.' }]);
-      const result = await budgetChat(
-        'Analyze my statements for recurring bills.',
-        [],
-        data,
-        projection,
-        strategy,
-        toISODate(start),
-        statement,
-      );
-      handleResult(result);
-      setFiles([]);
-      setConsent(false);
-      if (fileRef.current) fileRef.current.value = '';
-    } catch (error) {
-      setStatementError(error instanceof Error ? error.message : 'Could not read the selected statements.');
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -191,33 +159,6 @@ export function BudgetAssistant({ data, start, weekCount, strategy, onApplyPropo
         )}
       </ol>
       <div ref={endRef} />
-
-      <div className="assistant-statements">
-        <label htmlFor="assistant-statements">Bank statements (PDF, CSV, XLSX)</label>
-        <input
-          ref={fileRef}
-          id="assistant-statements"
-          type="file"
-          accept=".pdf,.csv,.xlsx"
-          multiple
-          disabled={loading}
-          onChange={(event) => {
-            setFiles(Array.from(event.target.files ?? []));
-            setConsent(false);
-            setStatementError('');
-          }}
-        />
-        <label>
-          <input type="checkbox" checked={consent} disabled={loading || !files.length}
-            onChange={(event) => setConsent(event.target.checked)} />
-          {' '}I agree to send these statements and my budget to OpenAI for analysis.
-        </label>
-        {statementError && <p role="alert" className="assistant-statement-error">{statementError}</p>}
-        <button type="button" className="btn" disabled={loading || !files.length || !consent}
-          onClick={() => void analyzeStatements()}>
-          Analyze statements
-        </button>
-      </div>
 
       <div className="assistant-input">
         <input

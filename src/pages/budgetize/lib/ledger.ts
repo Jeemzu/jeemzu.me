@@ -4,6 +4,7 @@ import { billAmountOn, debtAmountOn } from './recurrence';
 
 export interface LedgerEntry {
   kind: 'bill' | 'debt' | 'one-off' | 'personal-expense';
+  targetId?: string;
   name: string;
   amountCents: number;
   dateISO: string;
@@ -26,17 +27,18 @@ export function entriesOn(
   for (const bill of data.bills) {
     const amountCents = billAmountOn(bill, date, data.overrides);
     if (amountCents === null) continue;
-    outflows.push({ kind: 'bill', name: bill.name, amountCents, dateISO, source: bill.paidFrom, personId: null });
+    outflows.push({ kind: 'bill', targetId: bill.id, name: bill.name, amountCents, dateISO, source: bill.paidFrom, personId: null });
   }
   for (const debt of data.debts) {
     const amountCents = debtAmountOn(debt, date, data.overrides, strategy);
     if (amountCents === null) continue;
-    outflows.push({ kind: 'debt', name: debt.name, amountCents, dateISO, source: debt.paidFrom, personId: null });
+    outflows.push({ kind: 'debt', targetId: debt.id, name: debt.name, amountCents, dateISO, source: debt.paidFrom, personId: null });
   }
   for (const event of data.oneOffs) {
     if (event.dateISO !== dateISO) continue;
     const entry: LedgerEntry = {
       kind: 'one-off',
+      targetId: event.id,
       name: event.name,
       amountCents: event.amountCents,
       dateISO,

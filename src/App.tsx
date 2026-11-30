@@ -1,7 +1,7 @@
 import { Button, Grid, Box, Typography, Container } from "@mui/material";
 import "./App.css";
 import { lazy, Suspense, useEffect, type JSX } from "react";
-import { Route, Router, Switch } from "wouter";
+import { Route, Router, Switch, useLocation } from "wouter";
 import Footer from "./components/shared/Footer";
 import Navigation from "./components/shared/Navigation";
 import PageTransition, { PageEnter } from "./components/shared/PageTransition";
@@ -140,6 +140,9 @@ export function Routes() {
 }
 
 function App() {
+  const [location] = useLocation();
+  // Budgetize runs as a full-screen app with its own header.
+  const fullScreen = location === "/budgetize" || location.startsWith("/budgetize/");
   useEffect(() => {
     // Attempt a silent token refresh on load to restore any active admin session.
     void useAuthStore.getState().initialize();
@@ -190,8 +193,7 @@ function App() {
           },
         }}
       >
-        {/* Navigation */}
-        <Navigation />
+        {!fullScreen && <Navigation />}
 
         {/* Main content area */}
         <Box sx={{ position: "relative", zIndex: 1, flex: 1 }}>
@@ -202,14 +204,15 @@ function App() {
           </Grid>
         </Box>
 
-        {/* Footer area */}
-        <Box sx={{ position: "relative", zIndex: 1 }}>
-          <Grid container spacing={0}>
-            <Grid size={12}>
-              <Footer />
+        {!fullScreen && (
+          <Box sx={{ position: "relative", zIndex: 1 }}>
+            <Grid container spacing={0}>
+              <Grid size={12}>
+                <Footer />
+              </Grid>
             </Grid>
-          </Grid>
-        </Box>
+          </Box>
+        )}
       </Box>
     </ErrorBoundary>
   );
