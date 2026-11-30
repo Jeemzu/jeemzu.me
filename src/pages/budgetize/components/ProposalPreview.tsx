@@ -49,9 +49,17 @@ function describeOp(op: BudgetOp, data: BudgetData): string {
     case 'remove_one_off':
       return 'Remove a one-time entry';
     case 'add_bill':
-      return `Add bill "${op.name}" of ${formatMoney(op.amountCents ?? 0)} on day ${op.dueDay}`;
-    case 'update_bill':
-      return `Update ${billName(op.targetId)}`;
+      return `Add bill "${op.name}" of ${formatMoney(op.amountCents ?? 0)} on day ${op.dueDay} (${op.paidFrom}, ${op.frequency ?? 'monthly'}${op.anchorISO ? `, anchor ${op.anchorISO}` : ''})`;
+    case 'update_bill': {
+      const bill = data.bills.find((item) => item.id === op.targetId);
+      const changes = [
+        op.amountCents !== undefined ? `${bill ? formatMoney(bill.amountCents) : 'amount'} → ${formatMoney(op.amountCents)}` : '',
+        op.dueDay !== undefined ? `day ${bill?.dueDay ?? '?'} → ${op.dueDay}` : '',
+        op.frequency ? `frequency → ${op.frequency}` : '',
+        op.anchorISO ? `anchor → ${op.anchorISO}` : '',
+      ].filter(Boolean);
+      return `Update ${billName(op.targetId)}${changes.length ? `: ${changes.join(', ')}` : ''}`;
+    }
     case 'remove_bill':
       return `Delete ${billName(op.targetId)}`;
     case 'update_debt':

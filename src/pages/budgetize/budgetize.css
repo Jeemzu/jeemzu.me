@@ -1465,6 +1465,18 @@
     flex: 1;
   }
 
+  .assistant-statements {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+  }
+
+  .assistant-statement-error {
+    color: var(--danger);
+    margin: 0;
+  }
+
   /* ---- Proposal preview ---- */
   .proposal-preview {
     margin-top: 0.75rem;

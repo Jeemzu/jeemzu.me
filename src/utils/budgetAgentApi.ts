@@ -9,6 +9,7 @@
 
 import type { BudgetData } from "../pages/budgetize/types";
 import type { Projection } from "../pages/budgetize/lib/projection";
+import type { StatementInput } from "../pages/budgetize/lib/statement";
 import { authFetch } from "./authFetch";
 import { z } from "zod";
 
@@ -111,6 +112,7 @@ export async function budgetChat(
   projection: Projection,
   strategy: "suggested" | "minimum",
   today: string,
+  statement?: StatementInput,
 ): Promise<BudgetChatResult> {
   try {
     const response = await authFetch(`${API_BASE_URL}/budget/chat`, {
@@ -123,6 +125,7 @@ export async function budgetChat(
         projection,
         today,
         strategy,
+        ...(statement ? { statement } : {}),
       }),
     });
     if (response.status === 401) return { status: "unauthorized" };
