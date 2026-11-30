@@ -118,6 +118,8 @@ npm install
 npm run dev
 ```
 
+Use `npm ci` for a clean, lockfile-based install (including CI); it removes and reinstalls `node_modules`. For day-to-day development, reuse the existing install and run `npm install` when dependencies change.
+
 Vite serves the frontend at `http://localhost:5173`. The API base URL can be set with `VITE_API_URL`; it defaults to `http://localhost:5050/api`.
 
 ### Level Editor MCP
