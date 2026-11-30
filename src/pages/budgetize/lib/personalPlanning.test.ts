@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { emptyBudget, type BudgetData, type PersonalExpense } from '../types';
-import { bill, paidPerson } from '../testFixtures';
-import { computeFundingPlan, createFundedAllocator, type DepositMode } from './funding';
+import { bill, paidPerson, payPeriod } from '../testFixtures';
+import { createAllocator } from './allocation';
+import { computeFixedPlan } from './plan';
 import { computeProjection } from './projection';
 import { personalExpenseOccursOn, personalExpenseShares } from './personalPlanning';
 import { parseBackup, parseBudgetData, serializeBackup } from './backup';
@@ -29,8 +30,8 @@ function budget(): BudgetData {
   };
 }
 
-function allocator(data: BudgetData, mode: DepositMode = 'minimum') {
-  return createFundedAllocator(data, computeFundingPlan(data, start), mode);
+function allocator(data: BudgetData) {
+  return createAllocator(data);
 }
 
 describe('personal expense schedules', () => {
@@ -68,16 +69,16 @@ describe('personal expense schedules', () => {
 });
 
 describe('personal expense allocation and projection', () => {
-  it.each(['minimum', 'flat'] as const)('uses actual post-funding remainders in %s mode, preserving cents', (mode) => {
+  it('uses actual post-transfer remainders, preserving cents', () => {
     const data = budget();
-    const allocation = allocator(data, mode)({ year: 2026, month: 11 });
+    const allocation = allocator(data)({ year: 2026, month: 11 });
     const weights = allocation.people.map((p) => p.personalPerPaycheckCents * p.paycheckCount);
     const shares = personalExpenseShares(expense, allocation);
     expect(shares.incomeKnown).toBe(true);
     expect(shares.cents[0]).toBe(Math.round(expense.amountCents * weights[0] / (weights[0] + weights[1])));
     expect(shares.cents.reduce((sum, cents) => sum + cents, 0)).toBe(expense.amountCents);
     expect(shares.cents[0]).not.toBe(Math.round(expense.amountCents / 4));
-    const week = computeProjection(data, start, 1, 'suggested', mode).weeks[0];
+    const week = computeProjection(data, start, 1, 'suggested').weeks[0];
     expect(week.personal.map((a) => a.outflowCents)).toEqual(shares.cents);
   });
 
@@ -103,7 +104,7 @@ describe('personal expense allocation and projection', () => {
 
   it('uses equal provisional shares when any income is missing, including on non-paydays', () => {
     const data = budget();
-    data.people[0].schedule = [];
+    data.people[0].payPeriods = [];
     const shares = personalExpenseShares(expense, allocator(data)({ year: 2026, month: 11 }));
     expect(shares).toEqual({ cents: [5001, 5000], incomeKnown: false });
     const day = computeProjection(data, start, 1).weeks[0].days.find((d) => d.dateISO === expense.dateISO);
@@ -124,7 +125,9 @@ describe('personal expense allocation and projection', () => {
   it('recalculates recurring shares by occurrence month', () => {
     const data = budget();
     data.people.forEach((person, i) => {
-      person.schedule.push({ year: 2027, month: 0, paycheckCount: 4, perPaycheckCents: i === 0 ? 1500_00 : 500_00 });
+      person.payPeriods.push(payPeriod({
+        anchorISO: '2027-01-06', endISO: '2027-01-31', perPaycheckCents: i === 0 ? 1500_00 : 500_00,
+      }));
     });
     data.personalExpenses = [{ ...expense, frequency: 'monthly' }];
     const weeks = computeProjection(data, start, 6).weeks;
@@ -138,7 +141,7 @@ describe('personal expense allocation and projection', () => {
     const data = budget();
     data.personalExpenses = [expense, { ...expense, id: 'own', personId: 'A', amountCents: 2000 }];
     const without = { ...data, personalExpenses: [] };
-    expect(computeFundingPlan(data, start)).toEqual(computeFundingPlan(without, start));
+    expect(computeFixedPlan(data, start)).toEqual(computeFixedPlan(without, start));
     const summary = computeMonthSummary(data, 2026, 11, 'suggested', allocator(data));
     const baseline = computeMonthSummary(without, 2026, 11, 'suggested', allocator(without));
     expect(summary.personalExpenseCents).toBe(12001);
@@ -150,7 +153,7 @@ describe('personal expense allocation and projection', () => {
 
   it('keeps pre-start expenses out and allows negative personal balances', () => {
     const data = budget();
-    data.people.forEach((p) => { p.schedule = []; p.personalBalanceCents = 0; });
+    data.people.forEach((p) => { p.payPeriods = []; p.personalBalanceCents = 0; });
     data.personalExpenses = [expense, { ...expense, id: 'past', dateISO: '2026-12-01', amountCents: 999999 }];
     const week = computeProjection(data, start, 1).weeks[0];
     expect(week.personal.map((a) => a.endBalanceCents)).toEqual([-5001, -5000]);
@@ -207,7 +210,7 @@ describe('personal plan persistence', () => {
     data.personalExpenses = [expense, { ...expense, id: 'own', personId: 'A' }];
     const actions: Action[] = [
       { type: 'remove-person', id: 'A' },
-      { type: 'import-data', payload: { people: [{ name: 'B', schedule: data.people[1].schedule }] } },
+      { type: 'import-data', payload: { people: [{ name: 'B', payPeriods: data.people[1].payPeriods }] } },
     ];
     for (const action of actions) {
       const result = budgetReducer({ data, dirty: false }, action);

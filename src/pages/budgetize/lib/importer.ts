@@ -4,6 +4,7 @@ import { compareMonthlyIncome, monthlyRecurrence } from '../types';
 import { parseMoney } from './money';
 import { downloadBlob } from './download';
 import { getPaydays } from './paydays';
+import { periodsFromMonthlySchedule } from './paySchedule';
 
 export type CellValue = string | number | boolean | Date | null;
 export type CellGrid = CellValue[][];
@@ -596,7 +597,7 @@ export function extractIncome(grid: CellGrid, mapping: IncomeColumnMapping): Inc
         continue;
       }
       if (parsed !== paycheckCount) {
-        notes.push(`sheet says ${parsed} paychecks, the Wednesday calendar has ${paycheckCount}`);
+        notes.push(`sheet says ${parsed} paychecks; weekly Wednesday pay gives ${paycheckCount}`);
       }
       paycheckCount = parsed;
     }
@@ -625,7 +626,7 @@ export function extractIncome(grid: CellGrid, mapping: IncomeColumnMapping): Inc
 
   const people: ImportedPerson[] = [...schedules.entries()].map(([name, schedule]) => ({
     name,
-    schedule: schedule.sort(compareMonthlyIncome),
+    payPeriods: periodsFromMonthlySchedule(schedule.sort(compareMonthlyIncome)),
   }));
   return { people, months, reports };
 }

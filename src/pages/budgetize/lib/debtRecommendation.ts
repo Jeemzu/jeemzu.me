@@ -1,9 +1,10 @@
-import type { BudgetData, DebtAccount, DebtPaymentStrategy, MonthRef } from '../types';
+import type { BudgetData, DebtAccount, DebtPaymentStrategy, MonthRef, PersonTransfer } from '../types';
 import { daysInMonth } from './paydays';
 import { paycheckLock } from './contributions';
-import { createFundedAllocator, type DepositMode, type FundingPlan } from './funding';
+import { createAllocator, type AllocationResolver } from './allocation';
+import { recommendedVariant, type FixedPlan } from './plan';
 import { entriesOn } from './ledger';
-import { debtAmountOn } from './recurrence';
+import { debtAmountOn, parseISODate } from './recurrence';
 import { rankDebtPriority } from './debtPriority';
 
 export interface DebtExtraAllocation {
@@ -35,7 +36,7 @@ function unlockedPersonalRemainderCents(
   data: BudgetData,
   month: MonthRef,
   strategy: DebtPaymentStrategy,
-  allocationFor: ReturnType<typeof createFundedAllocator>,
+  allocationFor: AllocationResolver,
 ): number {
   const allocation = allocationFor(month);
   if (!allocation.hasIncome) return 0;
@@ -97,8 +98,8 @@ function scheduledDebtPaymentCents(
 export function computeDebtPayoffRecommendation(
   data: BudgetData,
   start: Date,
-  plan: FundingPlan,
-  mode: DepositMode,
+  plan: FixedPlan,
+  transfers: PersonTransfer[],
   strategy: DebtPaymentStrategy,
 ): DebtPayoffRecommendation {
   const outstanding = data.debts.filter((debt) => debt.balanceCents > 0);
@@ -115,16 +116,23 @@ export function computeDebtPayoffRecommendation(
     year: firstFullMonth.getFullYear(),
     month: firstFullMonth.getMonth(),
   });
-  const forecastMonths = plan.months.filter((month) => monthIndex(month) >= firstMonthIndex);
+  const planEnd = parseISODate(plan.endISO) ?? start;
+  const lastMonthIndex = planEnd.getFullYear() * 12 + planEnd.getMonth();
+  const allocationFor = createAllocator(data, strategy, transfers);
+  const forecastMonths: MonthRef[] = [];
+  for (let i = firstMonthIndex; i <= lastMonthIndex; i++) {
+    const ref = { year: Math.floor(i / 12), month: i % 12 };
+    if (allocationFor(ref).hasIncome) forecastMonths.push(ref);
+  }
   if (forecastMonths.length === 0) {
     return { status: 'no-income-forecast', monthlyAvailableCents: 0, allocations: [] };
   }
 
-  const allocationFor = createFundedAllocator(data, plan, mode, strategy);
+  const variant = recommendedVariant(data, plan);
   const monthlySurpluses = forecastMonths.map((month) => {
     let availableCents = unlockedPersonalRemainderCents(data, month, strategy, allocationFor);
-    if (monthIndex(month) === monthIndex(plan.months[0])) {
-      availableCents -= plan.autopay.openingFundsCents + plan.essentials.openingFundsCents;
+    if (monthIndex(month) === firstMonthIndex) {
+      availableCents -= variant.autopay.topUpCents + variant.essentials.topUpCents;
     }
     return Math.max(0, availableCents);
   });

@@ -317,7 +317,7 @@ describe('income table', () => {
     expect(detectIncomeMapping(accountsSheet)).toBeNull();
   });
 
-  it('builds one schedule entry per row per person across years', () => {
+  it('builds weekly pay periods per person across years', () => {
     const { people, months, reports } = extractIncome(
       incomeSheet,
       detectIncomeMapping(incomeSheet)!,
@@ -330,13 +330,11 @@ describe('income table', () => {
       { year: 2027, month: 0 },
     ]);
     expect(people.map((p) => p.name)).toEqual(['Courtney', 'James']);
-    expect(people[0].schedule).toEqual([
-      { year: 2026, month: 9, paycheckCount: 4, perPaycheckCents: 56187 },
-      { year: 2026, month: 10, paycheckCount: 4, perPaycheckCents: 56187 },
-      { year: 2026, month: 11, paycheckCount: 5, perPaycheckCents: 56187 },
-      { year: 2027, month: 0, paycheckCount: 4, perPaycheckCents: 56187 },
-    ]);
-    expect(people[1].schedule[0].perPaycheckCents).toBe(206396);
+    expect(people[0].payPeriods).toEqual([{
+      id: expect.any(String), label: '', cadence: 'weekly', anchorISO: '2026-10-07',
+      endISO: '2027-01-31', payDays: [], perPaycheckCents: 56187,
+    }]);
+    expect(people[1].payPeriods.map((p) => p.perPaycheckCents)).toEqual([206396]);
     expect(reports.every((r) => r.status === 'ok')).toBe(true);
   });
 
@@ -346,7 +344,9 @@ describe('income table', () => {
       [2026, 'December', 100],
     ];
     const { people } = extractIncome(grid, detectIncomeMapping(grid)!);
-    expect(people[0].schedule[0].paycheckCount).toBe(5);
+    expect(people[0].payPeriods).toMatchObject([
+      { cadence: 'weekly', anchorISO: '2026-12-02', endISO: '2026-12-31', perPaycheckCents: 10000 },
+    ]);
   });
 
   it('warns when the sheet count disagrees with the calendar', () => {
@@ -355,9 +355,9 @@ describe('income table', () => {
       [2026, 'December', 100, 4],
     ];
     const { people, reports } = extractIncome(grid, detectIncomeMapping(grid)!);
-    expect(people[0].schedule[0].paycheckCount).toBe(4);
+    expect(people[0].payPeriods).toMatchObject([{ cadence: 'weekly', anchorISO: '2026-12-02' }]);
     expect(reports[0].status).toBe('warning');
-    expect(reports[0].message).toContain('Wednesday calendar has 5');
+    expect(reports[0].message).toContain('weekly Wednesday pay gives 5');
   });
 
   it('errors on unusable years, months, and paycheck counts', () => {
@@ -368,7 +368,7 @@ describe('income table', () => {
       [2027, 'January', 100, 99],
     ];
     const { people, reports } = extractIncome(grid, detectIncomeMapping(grid)!);
-    expect(people[0].schedule).toEqual([]);
+    expect(people[0].payPeriods).toEqual([]);
     expect(reports.map((r) => r.status)).toEqual(['error', 'error', 'error']);
     expect(reports[0].message).toContain('Year');
     expect(reports[1].message).toContain('Month');
@@ -393,9 +393,9 @@ describe('analyzeWorkbook', () => {
     expect(analysis.debts?.extraction.debts).toHaveLength(3);
     expect(analysis.income?.sheet).toBe('Monthly Income');
     expect(analysis.income?.extraction.months).toHaveLength(4);
-    expect(analysis.people.map((p) => [p.name, p.schedule.length])).toEqual([
-      ['Courtney', 4],
-      ['James', 4],
+    expect(analysis.people.map((p) => [p.name, p.payPeriods.length])).toEqual([
+      ['Courtney', 1],
+      ['James', 1],
     ]);
   });
 

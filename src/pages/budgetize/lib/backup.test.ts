@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BACKUP_VERSION, parseBackup, parseBudgetData, serializeBackup } from './backup';
 import type { BudgetData } from '../types';
 import { emptyBudget, monthlyRecurrence } from '../types';
-import { yearSchedule } from '../testFixtures';
+import { payPeriod, yearSchedule } from '../testFixtures';
 
 const sample: BudgetData = {
   ...emptyBudget(),
@@ -10,7 +10,7 @@ const sample: BudgetData = {
     {
       id: 'p1',
       name: 'Courtney',
-      schedule: yearSchedule(2027, 561_87),
+      payPeriods: [payPeriod({ anchorISO: '2027-01-06', endISO: '2027-12-31', perPaycheckCents: 561_87 })],
       personalBalanceCents: 50_00,
     },
   ],
@@ -119,6 +119,36 @@ describe('backup roundtrip', () => {
     expect(result).toEqual({ ok: true, data: sample });
   });
 
+  it('round-trips plan settings and the confirmed plan', () => {
+    const data: BudgetData = {
+      ...sample,
+      planSettings: { essentialsCushionCents: 100_00, autopayCushionCents: 0, personalCushionCents: 50_00, smoothing: 'raise' },
+      confirmedPlan: {
+        confirmedISO: '2027-01-10',
+        smoothing: 'raise',
+        transfers: [{ personId: 'p1', essentialsPerPaycheckCents: 300_00, autopayPerPaycheckCents: 0 }],
+      },
+    };
+    expect(parseBackup(serializeBackup(data))).toEqual({ ok: true, data });
+  });
+
+  it('drops confirmed transfers for people no longer in the budget', () => {
+    const data = {
+      ...sample,
+      confirmedPlan: {
+        confirmedISO: '2027-01-10',
+        smoothing: 'top-up',
+        transfers: [
+          { personId: 'p1', essentialsPerPaycheckCents: 300_00, autopayPerPaycheckCents: 10_00 },
+          { personId: 'gone', essentialsPerPaycheckCents: 1_00, autopayPerPaycheckCents: 1_00 },
+        ],
+      },
+    };
+    const result = parseBudgetData(data);
+    if (!result.ok) throw new Error(result.error);
+    expect(result.data.confirmedPlan?.transfers.map((t) => t.personId)).toEqual(['p1']);
+  });
+
   it('generates ids for entries missing them', () => {
     const json = serializeBackup(sample);
     const raw = JSON.parse(json);
@@ -131,6 +161,33 @@ describe('backup roundtrip', () => {
     expect(result.data.bills[1].id).toBe('b');
     expect(result.data.debts[0].id).toBeTruthy();
     expect(result.data.people[0].id).toBeTruthy();
+  });
+});
+
+describe('version 9 migration', () => {
+  it('converts monthly pay schedules into pay periods', () => {
+    const legacy = JSON.parse(JSON.stringify(sample));
+    delete legacy.planSettings;
+    delete legacy.confirmedPlan;
+    delete legacy.people[0].payPeriods;
+    legacy.people[0].schedule = [
+      ...yearSchedule(2027, 561_87).slice(0, 2),
+      { year: 2027, month: 3, paycheckCount: 4, perPaycheckCents: 600_00 },
+    ];
+    const result = parseBackup(JSON.stringify({ app: 'budgetize-me', version: 9, data: legacy }));
+    if (!result.ok) throw new Error(result.error);
+    expect(result.data.people[0].payPeriods).toEqual([
+      {
+        id: expect.any(String), label: '', cadence: 'weekly', anchorISO: '2027-01-06',
+        endISO: '2027-02-28', payDays: [], perPaycheckCents: 561_87,
+      },
+      {
+        id: expect.any(String), label: '', cadence: 'weekly', anchorISO: '2027-04-07',
+        endISO: '2027-04-30', payDays: [], perPaycheckCents: 600_00,
+      },
+    ]);
+    expect(result.data.planSettings).toEqual(emptyBudget().planSettings);
+    expect(result.data.confirmedPlan).toBeNull();
   });
 });
 
@@ -155,8 +212,10 @@ describe('version 1 migration', () => {
       name: 'Household',
       personalBalanceCents: 0,
     });
-    expect(result.data.people[0].schedule).toHaveLength(12);
-    expect(result.data.people[0].schedule[0].perPaycheckCents).toBe(2300_00);
+    const year = new Date().getFullYear();
+    expect(result.data.people[0].payPeriods).toEqual([expect.objectContaining({
+      cadence: 'weekly', endISO: `${year}-12-31`, perPaycheckCents: 2300_00,
+    })]);
   });
 
   it('creates no people when v1 income was zero', () => {
@@ -243,11 +302,11 @@ describe('parseBackup validation', () => {
     };
     const result = parseBackup(JSON.stringify({ app: 'budgetize-me', version: 3, data }));
     if (!result.ok) throw new Error(result.error);
-    const schedule = result.data.people[0].schedule;
-    expect(schedule).toHaveLength(12);
-    expect(schedule[0].year).toBe(new Date().getFullYear());
-    expect(schedule.every((e) => e.perPaycheckCents === 500_00)).toBe(true);
-    expect(schedule.every((e) => e.paycheckCount === 4 || e.paycheckCount === 5)).toBe(true);
+    const year = new Date().getFullYear();
+    const periods = result.data.people[0].payPeriods;
+    expect(periods).toHaveLength(1);
+    expect(periods[0]).toMatchObject({ cadence: 'weekly', endISO: `${year}-12-31`, perPaycheckCents: 500_00 });
+    expect(periods[0].anchorISO.startsWith(`${year}-01-`)).toBe(true);
   });
 
   it('rejects an invalid essentials balance', () => {

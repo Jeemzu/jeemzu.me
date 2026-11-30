@@ -1,7 +1,6 @@
 import { useMemo } from 'react';
-import type { BudgetData, DebtPaymentStrategy } from '../types';
-import { findMonthlyIncome } from '../types';
-import type { DepositMode } from '../lib/funding';
+import type { BudgetData, DebtPaymentStrategy, PersonTransfer } from '../types';
+import { incomeKnownOn } from '../lib/paySchedule';
 import { computeProjection, type AccountWeek, type ProjectionDay, type ProjectionOutflow, type ProjectionWeek } from '../lib/projection';
 import { formatMoney } from '../lib/money';
 import { MoneyInput } from './inputs';
@@ -14,7 +13,8 @@ interface CommonProps {
   start: Date;
   weekCount: number;
   strategy: DebtPaymentStrategy;
-  mode: DepositMode;
+  /** Transfers in use; defaults to the confirmed plan, else the recommendation. */
+  transfers?: PersonTransfer[];
 }
 
 type Props = CommonProps & ({
@@ -109,12 +109,12 @@ function accountGroup(
 }
 
 export function ProjectionView({
-  data, start, weekCount, strategy, mode, onSetEssentialsBalance, onSetAutopayBalance,
+  data, start, weekCount, strategy, transfers, onSetEssentialsBalance, onSetAutopayBalance,
   personalPersonId, onSetPersonalBalance,
 }: Props) {
   const projection = useMemo(
-    () => computeProjection(data, start, weekCount, strategy, mode),
-    [data, start, weekCount, strategy, mode],
+    () => computeProjection(data, start, weekCount, strategy, transfers),
+    [data, start, weekCount, strategy, transfers],
   );
   const startLabel = data.projectionStartISO ? `as of ${fmtISO(data.projectionStartISO)}` : 'today';
   const isPersonal = personalPersonId !== undefined;
@@ -132,9 +132,12 @@ export function ProjectionView({
   const personalIncomeKnown = (r: Row) => (r.kind === 'day' ? [r] : r.days).every((day) => {
     if (!day.isPayday) return true;
     const date = parseISO(day.dateISO);
-    return selectedPeople.every((i) => findMonthlyIncome(data.people[i], {
-      year: date.getFullYear(), month: date.getMonth(),
-    }) !== null);
+    return selectedPeople.every((i) => incomeKnownOn(data.people[i], date));
+  });
+  // Week rows show end balances, so flag weeks that dip negative on any day.
+  const dips = (r: Row) => (r.kind === 'day' ? [r] : r.days).some((day) => {
+    const accounts = isPersonal ? selectedPeople.map((i) => day.personal[i]) : [day.essentials, day.autopay];
+    return accounts.some((a) => a.endBalanceCents < 0 || a.endBalanceCents - a.depositCents < 0);
   });
   const rows = useMemo<WeekRow[]>(
     () =>
@@ -222,7 +225,7 @@ export function ProjectionView({
   const hasAnything = data.people.length > 0 || data.bills.length > 0 || data.debts.length > 0;
   if (isPersonal ? data.people.length === 0 : !hasAnything) {
     return <p className="muted">{isPersonal
-      ? 'Add people and their pay months to project personal balances.'
+      ? 'Add people and their pay to project personal balances.'
       : 'Add people, bills, or debts to project account balances.'}</p>;
   }
 
@@ -270,7 +273,8 @@ export function ProjectionView({
         getSubRows={(r) => (r.kind === 'week' ? r.subRows : undefined)}
         rowClassName={(r) =>
           [r.kind === 'day' && 'projection-day',
-            (!r.incomeKnown || (isPersonal && !personalIncomeKnown(r))) && 'income-unknown']
+            (!r.incomeKnown || (isPersonal && !personalIncomeKnown(r))) && 'income-unknown',
+            dips(r) && 'balance-dip']
             .filter(Boolean)
             .join(' ') || undefined
         }

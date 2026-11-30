@@ -33,7 +33,7 @@ describe('personal planning tables', () => {
   });
 
   it('flags equal splits for missing income and disables adding without people', () => {
-    const unknown = { ...data, people: data.people.map((p) => ({ ...p, schedule: [] })) };
+    const unknown = { ...data, people: data.people.map((p) => ({ ...p, payPeriods: [] })) };
     const html = renderToStaticMarkup(createElement(PersonalExpensesEditor, {
       expenses, people: unknown.people, personId: null, start,
       allocationFor: createAllocator(unknown), ...handlers,
@@ -48,7 +48,7 @@ describe('personal planning tables', () => {
 
   it('shows personal income, combined withdrawals and own expenses, not shared starting balances', () => {
     const html = renderToStaticMarkup(createElement(ProjectionView, {
-      data, start, weekCount: 1, strategy: 'suggested', mode: 'minimum',
+      data, start, weekCount: 1, strategy: 'suggested',
       personalPersonId: 'A', onSetPersonalBalance: vi.fn(),
     }));
     expect(html).toContain('Current personal balance for A');
@@ -63,9 +63,9 @@ describe('personal planning tables', () => {
   });
 
   it('combines balances across personal accounts and flags a partially missing pay schedule', () => {
-    const partial = { ...data, people: [data.people[0], { ...data.people[1], schedule: [] }] };
+    const partial = { ...data, people: [data.people[0], { ...data.people[1], payPeriods: [] }] };
     const html = renderToStaticMarkup(createElement(ProjectionView, {
-      data: partial, start, weekCount: 1, strategy: 'suggested', mode: 'minimum',
+      data: partial, start, weekCount: 1, strategy: 'suggested',
       personalPersonId: null, onSetPersonalBalance: vi.fn(),
     }));
     expect(html).toContain('Current personal balance for A');
@@ -76,7 +76,7 @@ describe('personal planning tables', () => {
 
   it('keeps personal payments out of the shared-account projection', () => {
     const html = renderToStaticMarkup(createElement(ProjectionView, {
-      data, start, weekCount: 1, strategy: 'suggested', mode: 'minimum',
+      data, start, weekCount: 1, strategy: 'suggested',
       onSetAutopayBalance: vi.fn(), onSetEssentialsBalance: vi.fn(),
     }));
     expect(html).toContain('Current auto-pay account balance');

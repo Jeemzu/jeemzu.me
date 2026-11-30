@@ -6,12 +6,10 @@ import { formatMonthDay } from '../lib/paydays';
 interface Props {
   monthRef: MonthRef;
   summary: MonthSummary;
-  /** Everyone's combined deposits landing each payday. */
-  paydayDepositCents: number;
 }
 
 type Item =
-  | { kind: 'payday'; day: number; key: string }
+  | { kind: 'payday'; day: number; key: string; amountCents: number }
   | {
       kind: 'bill' | 'debt' | 'one-off' | 'personal-expense';
       day: number;
@@ -30,13 +28,13 @@ const ACCOUNT_LABELS: Record<OneOffAccount, string> = {
   personal: 'personal',
 };
 
-export function UpcomingList({ monthRef, summary, paydayDepositCents }: Props) {
+export function UpcomingList({ monthRef, summary }: Props) {
   const now = new Date();
   const isCurrentMonth = now.getFullYear() === monthRef.year && now.getMonth() === monthRef.month;
   const today = now.getDate();
 
   const items: Item[] = [
-    ...summary.paydays.map((day): Item => ({ kind: 'payday', day, key: `payday-${day}` })),
+    ...summary.paydayIncome.map(({ day, cents }): Item => ({ kind: 'payday', day, key: `payday-${day}`, amountCents: cents })),
     ...summary.scheduled.map(
       (s): Item => ({
         kind: s.kind,
@@ -70,7 +68,7 @@ export function UpcomingList({ monthRef, summary, paydayDepositCents }: Props) {
             {item.kind === 'payday' ? (
               <>
                 <span className="upcoming-name">💰 Payday</span>
-                <span className="upcoming-amount income">+{formatMoney(paydayDepositCents)}</span>
+                <span className="upcoming-amount income">+{formatMoney(item.amountCents)}</span>
               </>
             ) : (
               <>

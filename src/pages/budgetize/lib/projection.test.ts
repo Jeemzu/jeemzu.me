@@ -31,27 +31,30 @@ describe('computeProjection', () => {
     expect(weeks[0].essentials.endBalanceCents).toBe(2000_00);
   });
 
-  it('deposits each month only what keeps essentials from going negative', () => {
-    const { weeks } = computeProjection(data, start, 3);
+  it('deposits the fixed transfers on every payday', () => {
+    // A sends $100 and B $300 to Essentials each paycheck.
+    const transfers = [
+      { personId: data.people[0].id, essentialsPerPaycheckCents: 100_00, autopayPerPaycheckCents: 0 },
+      { personId: data.people[1].id, essentialsPerPaycheckCents: 300_00, autopayPerPaycheckCents: 0 },
+    ];
+    const { weeks } = computeProjection(data, start, 3, 'suggested', transfers);
     const week2 = weeks[1];
     expect(week2.startISO).toBe('2026-09-30');
     expect(week2.endISO).toBe('2026-10-06');
     expect(week2.paydayCount).toBe(1);
     expect(week2.incomeKnown).toBe(true);
-    // The $2,000 balance already covers October's $1,600 due before Oct 7, so September deposits nothing.
-    expect(week2.essentials.depositCents).toBe(0);
-    expect(week2.personal.map((a) => a.depositCents)).toEqual([500_00, 1500_00]);
+    expect(week2.essentials.depositCents).toBe(400_00);
+    expect(week2.personal.map((a) => a.depositCents)).toEqual([400_00, 1200_00]);
     expect(week2.outflows.map((o) => [o.name, o.amountCents, o.dateISO])).toEqual([
       ['Rent', 1200_00, '2026-10-01'],
       ['Plain', 400_00, '2026-10-02'],
     ]);
-    expect(week2.essentials.endBalanceCents).toBe(2000_00 - 1600_00);
+    expect(week2.essentials.endBalanceCents).toBe(2000_00 + 400_00 - 1600_00);
 
-    // October's 4 paydays rebuild $1,600 for November's early charges: ($1,600 + $1,600 − $2,000) ÷ 4.
     const week3 = weeks[2];
     expect(week3.startISO).toBe('2026-10-07');
-    expect(week3.essentials.depositCents).toBe(300_00);
-    expect(week3.personal.map((a) => a.depositCents)).toEqual([425_00, 1275_00]);
+    expect(week3.essentials.depositCents).toBe(400_00);
+    expect(week3.personal.map((a) => a.depositCents)).toEqual([400_00, 1200_00]);
   });
 
   it('starts week 1 as a full payday week when today is Wednesday', () => {
@@ -117,7 +120,7 @@ describe('weeksForRange', () => {
 describe('computeProjection with missing income months', () => {
   const start = new Date(2026, 8, 25);
 
-  it('deposits nothing and flags the week when a payday month has no schedule entry', () => {
+  it('deposits nothing and flags every week when no pay period covers the dates', () => {
     const noIncome: BudgetData = {
       ...emptyBudget(),
       people: [person({ name: 'A', personalBalanceCents: 500_00 })],
@@ -125,9 +128,8 @@ describe('computeProjection with missing income months', () => {
       essentialsBalanceCents: 2000_00,
     };
     const { weeks } = computeProjection(noIncome, start, 2);
-    expect(weeks[0].incomeKnown).toBe(true); // no payday at all
-    expect(weeks[1].incomeKnown).toBe(false);
-    expect(weeks[1].paydayCount).toBe(1);
+    expect(weeks.map((w) => w.incomeKnown)).toEqual([false, false]);
+    expect(weeks[1].paydayCount).toBe(0);
     expect(weeks[1].essentials.depositCents).toBe(0);
     expect(weeks[1].personal[0].depositCents).toBe(0);
     // Bills still draft, so the shortfall shows up as a falling balance.
@@ -143,33 +145,36 @@ describe('computeProjection auto-pay lane', () => {
     people: [paidPerson('A', 2026, 500_00), paidPerson('B', 2026, 1500_00)],
     bills: [bill({ name: 'Electric', amountCents: 400_00, dueDay: 15, paidFrom: 'autopay' })],
   };
+  // $200 per payday to Auto-pay, split $50 / $150.
+  const transfers = [
+    { personId: autopayData.people[0].id, essentialsPerPaycheckCents: 0, autopayPerPaycheckCents: 50_00 },
+    { personId: autopayData.people[1].id, essentialsPerPaycheckCents: 0, autopayPerPaycheckCents: 150_00 },
+  ];
 
-  it('deposits nothing until a charge needs covering', () => {
-    const { weeks } = computeProjection(autopayData, start, 2);
+  it('carves the auto-pay transfer out of each paycheck', () => {
+    const { weeks } = computeProjection(autopayData, start, 2, 'suggested', transfers);
     const week2 = weeks[1];
     expect(week2.paydayCount).toBe(1);
-    // Nothing drafts auto-pay before Oct 7, so September's payday keeps all its pay.
-    expect(week2.autopay).toEqual({ depositCents: 0, outflowCents: 0, endBalanceCents: 0 });
+    expect(week2.autopay).toEqual({ depositCents: 200_00, outflowCents: 0, endBalanceCents: 200_00 });
     expect(week2.essentials.depositCents).toBe(0);
-    expect(week2.personal.map((a) => a.depositCents)).toEqual([500_00, 1500_00]);
+    expect(week2.personal.map((a) => a.depositCents)).toEqual([450_00, 1350_00]);
   });
 
   it('drafts auto-pay items from the auto-pay lane, not essentials', () => {
-    const { weeks } = computeProjection(autopayData, start, 4);
+    const { weeks } = computeProjection(autopayData, start, 4, 'suggested', transfers);
     const week4 = weeks[3];
     expect(week4.outflows).toEqual([
       { kind: 'bill', name: 'Electric', amountCents: 400_00, dateISO: '2026-10-15', source: 'autopay', personId: null },
     ]);
     expect(week4.essentials.outflowCents).toBe(0);
-    // Oct 7 and Oct 14 must cover the Oct 15 charge: $200 each.
-    expect(week4.autopay.endBalanceCents).toBe(0);
+    // Sep 30, Oct 7 and Oct 14 deposit $600 before the Oct 15 charge.
+    expect(week4.autopay.endBalanceCents).toBe(200_00);
   });
 
   it('starts the auto-pay lane from the current balance', () => {
     const seeded = { ...autopayData, autopayBalanceCents: 500_00 };
-    const { weeks } = computeProjection(seeded, start, 4);
-    // The balance already covers October, so nothing is deposited.
-    expect(weeks[3].autopay.endBalanceCents).toBe(100_00);
+    const { weeks } = computeProjection(seeded, start, 4, 'suggested', transfers);
+    expect(weeks[3].autopay.endBalanceCents).toBe(700_00);
   });
 });
 

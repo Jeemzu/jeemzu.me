@@ -1,89 +1,68 @@
-import { useState } from 'react';
-import type {
-  BudgetData,
-  MonthlyIncome,
-  MonthRef,
-  PersonIncome,
-} from '../types';
-import { compareMonthlyIncome, monthlyGrossCents } from '../types';
-import { MoneyInput } from './inputs';
-import { formatMoney } from '../lib/money';
-import { scheduledMonths, type AllocationResolver, type PersonMonthAllocation } from '../lib/allocation';
-import { getPaydays, monthLabel } from '../lib/paydays';
+import type { BudgetData, PayCadence, PayPeriod, PersonIncome } from '../types';
+import { DayInput, MoneyInput } from './inputs';
+import type { AllocationResolver } from '../lib/allocation';
+import { addDays, DEFAULT_PAYDAY_WEEKDAY, toISODate } from '../lib/paydays';
+import { CADENCE_LABELS, defaultPayDays } from '../lib/paySchedule';
 import { DataTable } from './DataTable';
-import { PART_META, TOTAL_META, type BudgetColumn } from './tableFeatures';
+import { type BudgetColumn } from './tableFeatures';
 import { paycheckLock } from '../lib/contributions';
 
-interface ScheduleRow {
-  ref: MonthRef;
+interface PeriodRow {
   person: PersonIncome;
-  personIndex: number;
-  entry: MonthlyIncome | undefined;
-  share: PersonMonthAllocation | undefined;
+  period: PayPeriod;
 }
 
 interface Props {
   data: BudgetData;
-  /** Funded allocations, so the split matches the projection's deposit mode. */
+  /** Allocations on the active transfers, used to seed a new lock. */
   allocationFor: AllocationResolver;
   onAdd: () => void;
   onUpdate: (id: string, patch: Partial<Omit<PersonIncome, 'id'>>) => void;
-  onUpdateMany: (updates: { id: string; patch: Partial<Omit<PersonIncome, 'id'>> }[]) => void;
   onRemove: (id: string) => void;
 }
 
-const MONTH_NAMES = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
-];
+const CADENCES = Object.keys(CADENCE_LABELS) as PayCadence[];
 
-/** Paycheck counts always come from the Wednesday calendar for hand-entered months. */
-function setMonth(
-  schedule: MonthlyIncome[],
-  ref: MonthRef,
-  perPaycheckCents: number,
-): MonthlyIncome[] {
-  return [
-    ...schedule.filter((e) => !(e.year === ref.year && e.month === ref.month)),
-    {
-      year: ref.year,
-      month: ref.month,
-      paycheckCount: getPaydays(ref.year, ref.month).length,
-      perPaycheckCents,
-    },
-  ].sort(compareMonthlyIncome);
+function nextWeekday(from: Date, weekday: number): Date {
+  return addDays(from, (weekday - from.getDay() + 7) % 7);
 }
 
-export function PeopleEditor({ data, allocationFor, onAdd, onUpdate, onUpdateMany, onRemove }: Props) {
+/** A new open-ended period starting after the person's latest one, on the same cadence. */
+function newPeriod(person: PersonIncome, now: Date): PayPeriod {
+  const last = person.payPeriods[person.payPeriods.length - 1];
+  const anchor = nextWeekday(now, DEFAULT_PAYDAY_WEEKDAY);
+  return {
+    id: crypto.randomUUID(),
+    label: '',
+    cadence: last?.cadence ?? 'weekly',
+    anchorISO: toISODate(anchor),
+    endISO: null,
+    payDays: last?.payDays ?? [],
+    perPaycheckCents: last?.perPaycheckCents ?? 0,
+  };
+}
+
+export function PeopleEditor({ data, allocationFor, onAdd, onUpdate, onRemove }: Props) {
   const { people } = data;
-  const months = scheduledMonths(people);
   const now = new Date();
-  const [draft, setDraft] = useState<MonthRef>({ year: now.getFullYear(), month: now.getMonth() });
 
-  const addMonth = () => {
-    onUpdateMany(people
-      .filter((person) => !person.schedule.some((e) => e.year === draft.year && e.month === draft.month))
-      .map((person) => ({ id: person.id, patch: { schedule: setMonth(person.schedule, draft, 0) } })));
+  const updatePeriod = (person: PersonIncome, id: string, patch: Partial<PayPeriod>) => {
+    onUpdate(person.id, {
+      payPeriods: person.payPeriods
+        .map((period) => (period.id === id ? { ...period, ...patch } : period))
+        .sort((a, b) => a.anchorISO.localeCompare(b.anchorISO)),
+    });
   };
 
-  const removeMonth = (ref: MonthRef) => {
-    if (!window.confirm(`Remove ${monthLabel(ref)} pay for everyone?`)) return;
-    onUpdateMany(people.map((person) => ({
-      id: person.id,
-      patch: { schedule: person.schedule.filter((e) => !(e.year === ref.year && e.month === ref.month)) },
-    })));
+  const addPeriod = (person: PersonIncome) => {
+    const period = newPeriod(person, now);
+    // The pay in force today ends the day before the new pay starts.
+    const payPeriods = person.payPeriods.map((p) =>
+      p.anchorISO < period.anchorISO && (p.endISO === null || p.endISO >= period.anchorISO)
+        ? { ...p, endISO: toISODate(addDays(new Date(`${period.anchorISO}T00:00:00`), -1)) }
+        : p);
+    onUpdate(person.id, { payPeriods: [...payPeriods, period] });
   };
-
   const lockColumns: BudgetColumn<PersonIncome>[] = (['autopay', 'shared'] as const).map((account) => {
     const label = account === 'autopay' ? 'Auto-pay' : 'Essentials';
     const field = account === 'autopay' ? 'autopayLockedPerPaycheckCents' : 'essentialsLockedPerPaycheckCents';
@@ -102,10 +81,8 @@ export function PeopleEditor({ data, allocationFor, onAdd, onUpdate, onUpdateMan
                 checked={cents !== null}
                 aria-label={`Lock ${person.name}'s per-paycheck ${label} contribution`}
                 onChange={(event) => {
-                  const ref = person.schedule.find((entry) =>
-                    entry.year === now.getFullYear() && entry.month === now.getMonth())
-                    ?? person.schedule[0];
-                  const share = ref ? allocationFor(ref).people.find((p) => p.personId === person.id) : null;
+                  const share = allocationFor({ year: now.getFullYear(), month: now.getMonth() })
+                    .people.find((p) => p.personId === person.id);
                   const perPayday = account === 'autopay'
                     ? share?.autopayPerPaycheckCents
                     : share?.essentialsPerPaycheckCents;
@@ -181,95 +158,114 @@ export function PeopleEditor({ data, allocationFor, onAdd, onUpdate, onUpdateMan
     },
   ];
 
-  const scheduleRows: ScheduleRow[] = months.flatMap((ref) => {
-    const allocation = allocationFor(ref);
-    return people.map((person, personIndex) => ({
-      ref,
-      person,
-      personIndex,
-      entry: person.schedule.find((e) => e.year === ref.year && e.month === ref.month),
-      share: allocation.people[personIndex],
-    }));
-  });
+  const periodRows: PeriodRow[] = people.flatMap((person) =>
+    person.payPeriods.map((period) => ({ person, period })));
 
-  const scheduleColumns: BudgetColumn<ScheduleRow>[] = [
-    {
-      id: 'month',
-      header: 'Month',
-      size: 140,
-      cell: ({ row: { original: r } }) => monthLabel(r.ref),
-      enableHiding: false,
-    },
-    {
-      id: 'paychecks',
-      header: 'Paychecks',
-      size: 100,
-      meta: { headerTitle: 'Wednesdays in the month', cellClassName: 'total-cell' },
-      cell: ({ row: { original: r } }) => getPaydays(r.ref.year, r.ref.month).length,
-    },
+  const periodColumns: BudgetColumn<PeriodRow>[] = [
     {
       id: 'person',
       header: 'Person',
       size: 140,
       cell: ({ row: { original: r } }) => r.person.name,
+      enableHiding: false,
     },
     {
-      id: 'grossGroup',
-      header: 'Gross',
-      columns: [
-        {
-          id: 'gross',
-          header: 'Per paycheck',
-          size: 160,
-          cell: ({ row: { original: r } }) => (
-            <MoneyInput
-              cents={r.entry?.perPaycheckCents ?? 0}
-              ariaLabel={`${r.person.name} gross per paycheck in ${monthLabel(r.ref)}`}
-              onCommit={(cents) =>
-                onUpdate(r.person.id, { schedule: setMonth(r.person.schedule, r.ref, cents) })
-              }
-            />
-          ),
-        },
-        {
-          id: 'grossMonth',
-          header: 'Per month',
-          size: 130,
-          meta: { cellClassName: 'total-cell' },
-          cell: ({ row: { original: r } }) =>
-            r.entry ? formatMoney(monthlyGrossCents(r.entry)) : '—',
-        },
-      ],
+      id: 'label',
+      header: 'Employer',
+      size: 160,
+      cell: ({ row: { original: r } }) => (
+        <input
+          className="text-input"
+          value={r.period.label}
+          aria-label={`Employer for ${r.person.name}`}
+          onChange={(e) => updatePeriod(r.person, r.period.id, { label: e.target.value })}
+        />
+      ),
     },
     {
-      id: 'split',
-      header: 'Paycheck split',
-      columns: [
-        {
-          id: 'autopay',
-          header: 'Auto-pay',
-          size: 120,
-          meta: { ...PART_META, headerTitle: 'Carved out of each paycheck to fund the auto-pay account' },
-          cell: ({ row: { original: r } }) => formatMoney(r.share?.autopayPerPaycheckCents ?? 0),
-        },
-        {
-          id: 'essentials',
-          header: 'Essentials',
-          size: 120,
-          meta: { ...PART_META, headerTitle: 'Carved out of each paycheck to fund shared bills' },
-          cell: ({ row: { original: r } }) => formatMoney(r.share?.essentialsPerPaycheckCents ?? 0),
-        },
-        {
-          id: 'personal',
-          header: 'Personal',
-          size: 120,
-          meta: { ...TOTAL_META, headerTitle: 'What is left of each paycheck' },
-          cell: ({ row: { original: r } }) => {
-            const personal = r.share?.personalPerPaycheckCents ?? 0;
-            return <span className={personal < 0 ? 'negative' : undefined}>{formatMoney(personal)}</span>;
-          },
-        },
-      ],
+      id: 'cadence',
+      header: 'Paid',
+      size: 150,
+      cell: ({ row: { original: r } }) => (
+        <select
+          className="select-input"
+          value={r.period.cadence}
+          aria-label={`Pay cadence for ${r.person.name}`}
+          onChange={(e) => {
+            const cadence = e.target.value as PayCadence;
+            updatePeriod(r.person, r.period.id, { cadence, payDays: defaultPayDays(cadence) });
+          }}
+        >
+          {CADENCES.map((cadence) => (
+            <option key={cadence} value={cadence}>{CADENCE_LABELS[cadence]}</option>
+          ))}
+        </select>
+      ),
+    },
+    {
+      id: 'start',
+      header: 'First payday',
+      size: 160,
+      meta: { headerTitle: 'Weekly and every-2-weeks pay repeats from this date' },
+      cell: ({ row: { original: r } }) => (
+        <input
+          type="date"
+          className="text-input"
+          value={r.period.anchorISO}
+          aria-label={`First payday for ${r.person.name}`}
+          onChange={(e) => {
+            if (e.target.value) updatePeriod(r.person, r.period.id, { anchorISO: e.target.value });
+          }}
+        />
+      ),
+    },
+    {
+      id: 'end',
+      header: 'Ends',
+      size: 160,
+      meta: { headerTitle: 'Blank means ongoing' },
+      cell: ({ row: { original: r } }) => (
+        <input
+          type="date"
+          className="text-input"
+          value={r.period.endISO ?? ''}
+          aria-label={`Last day of this pay for ${r.person.name}`}
+          onChange={(e) => updatePeriod(r.person, r.period.id, { endISO: e.target.value || null })}
+        />
+      ),
+    },
+    {
+      id: 'payDays',
+      header: 'Pay days',
+      size: 140,
+      meta: { headerTitle: 'Days of the month; weekend paydays move to Friday' },
+      cell: ({ row: { original: r } }) =>
+        r.period.payDays.length === 0 ? '—' : (
+          <div className="pay-days">
+            {r.period.payDays.map((day, n) => (
+              <DayInput
+                key={n}
+                value={day}
+                ariaLabel={`Pay day ${n + 1} for ${r.person.name}`}
+                onCommit={(next) => updatePeriod(r.person, r.period.id, {
+                  payDays: r.period.payDays.map((d, i) => (i === n ? next : d)).sort((a, b) => a - b),
+                })}
+              />
+            ))}
+          </div>
+        ),
+    },
+    {
+      id: 'gross',
+      header: 'Gross per paycheck',
+      size: 170,
+      cell: ({ row: { original: r } }) => (
+        <MoneyInput
+          cents={r.period.perPaycheckCents}
+          ariaLabel={`${r.person.name} gross per paycheck`}
+          onCommit={(perPaycheckCents) => updatePeriod(r.person, r.period.id, { perPaycheckCents })}
+        />
+      ),
     },
     {
       id: 'actions',
@@ -282,16 +278,16 @@ export function PeopleEditor({ data, allocationFor, onAdd, onUpdate, onUpdateMan
         <button
           type="button"
           className="btn danger ghost"
-          title={`Remove ${monthLabel(r.ref)} pay for everyone`}
-          onClick={() => removeMonth(r.ref)}
+          title="Remove this pay"
+          onClick={() => onUpdate(r.person.id, {
+            payPeriods: r.person.payPeriods.filter((p) => p.id !== r.period.id),
+          })}
         >
           ✕
         </button>
       ),
     },
   ];
-
-  const monthGroupColumns = new Set(['month', 'paychecks', 'actions']);
 
   return (
     <div className="people-editor">
@@ -305,14 +301,11 @@ export function PeopleEditor({ data, allocationFor, onAdd, onUpdate, onUpdateMan
           </div>
           <p className="muted">
             Lock either account to the same amount every paycheck. Unlocked people share the
-            remaining account need in proportion to their gross income. All contributors remain
-            visible in the projection split. Locks apply only in months with entered pay.
+            remaining account need in proportion to their gross income.
           </p>
 
           {people.length === 0 ? (
-            <p className="muted">
-              Add each person, then import the Gross Income table or enter their pay month by month.
-            </p>
+            <p className="muted">Add each person, then import the Gross Income table or enter their pay.</p>
           ) : (
             <DataTable
               tableId="people"
@@ -327,50 +320,32 @@ export function PeopleEditor({ data, allocationFor, onAdd, onUpdate, onUpdateMan
       {people.length > 0 && (
         <section className="people-section schedule-section">
           <div className="people-section-heading schedule-section-heading">
-            <h4>Pay schedule</h4>
+            <h4>Pay</h4>
             <div className="schedule-add">
-              <label>
-                Year
-                <input
-                  className="text-input"
-                  type="number"
-                  value={draft.year}
-                  onChange={(e) => setDraft({ ...draft, year: Number(e.target.value) })}
-                />
-              </label>
-              <label>
-                Month
-                <select
-                  className="select-input"
-                  value={draft.month}
-                  onChange={(e) => setDraft({ ...draft, month: Number(e.target.value) })}
+              {people.map((person) => (
+                <button
+                  key={person.id}
+                  type="button"
+                  className="btn"
+                  title={`New pay for ${person.name}; their current pay ends the day before`}
+                  onClick={() => addPeriod(person)}
                 >
-                  {MONTH_NAMES.map((name, index) => (
-                    <option key={name} value={index}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button type="button" className="btn" onClick={addMonth}>
-                + Add pay month
-              </button>
+                  + {person.name}
+                </button>
+              ))}
             </div>
           </div>
 
-          {months.length === 0 ? (
-            <p className="muted">No pay months yet — add one above or import the workbook.</p>
+          {periodRows.length === 0 ? (
+            <p className="muted">No pay entered yet.</p>
           ) : (
             <DataTable
-              tableId="pay-schedule"
+              tableId="pay-periods"
               className="schedule-table"
-              data={scheduleRows}
-              columns={scheduleColumns}
-              getRowId={(r) => `${r.ref.year}-${r.ref.month}-${r.person.id}`}
+              data={periodRows}
+              columns={periodColumns}
+              getRowId={(r) => r.period.id}
               enableSorting={false}
-              getCellRowSpan={(columnId, r) =>
-                monthGroupColumns.has(columnId) ? (r.personIndex === 0 ? people.length : 0) : 1
-              }
             />
           )}
         </section>

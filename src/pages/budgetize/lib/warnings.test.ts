@@ -1,28 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import { computeFundingWarnings } from './warnings';
+import { computePlanStatus } from './planStatus';
 import { computeProjection } from './projection';
-import { computeFundingPlan, createFundedAllocator } from './funding';
-import type { BudgetData, DebtPaymentStrategy } from '../types';
-import { emptyBudget } from '../types';
-import { bill, paidPerson } from '../testFixtures';
+import type { BudgetData, OneOffEvent } from '../types';
+import { bill, budget, paidPerson, payPeriod, person } from '../testFixtures';
 
-function budget(partial: Partial<BudgetData>): BudgetData {
-  return { ...emptyBudget(), ...partial };
-}
-
-// Friday Sep 25 2026; paydays Sep 30, Oct 7, Oct 14.
+// Friday Sep 25 2026; the first Wednesday payday in range is Sep 30.
 const start = new Date(2026, 8, 25);
 
-function warningsFor(data: BudgetData, strategy: DebtPaymentStrategy = 'suggested') {
-  const projection = computeProjection(data, start, 4, strategy);
-  const plan = computeFundingPlan(data, start, strategy);
-  return computeFundingWarnings(data, projection, plan, createFundedAllocator(data, plan, 'minimum', strategy));
+function warningsFor(data: BudgetData) {
+  return computeFundingWarnings(data, computePlanStatus(data, start, 'suggested'));
+}
+
+function openEnded(name: string, perPaycheckCents: number) {
+  return person({ name, payPeriods: [payPeriod({ anchorISO: '2026-09-02', perPaycheckCents })] });
+}
+
+function oneOff(partial: Pick<OneOffEvent, 'id' | 'kind' | 'amountCents' | 'dateISO'>): OneOffEvent {
+  return { name: partial.id, account: 'shared', personId: null, note: '', ...partial };
 }
 
 describe('computeFundingWarnings', () => {
   it('stays silent when every account is funded', () => {
     const clean = budget({
-      people: [paidPerson('A', 2026, 500_00)],
+      people: [openEnded('A', 500_00)],
       bills: [bill({ name: 'Electric', amountCents: 400_00, dueDay: 15, paidFrom: 'autopay' })],
       essentialsBalanceCents: 5000_00,
       autopayBalanceCents: 500_00,
@@ -30,78 +31,65 @@ describe('computeFundingWarnings', () => {
     expect(warningsFor(clean)).toEqual([]);
   });
 
-  it('warns about months the projection covers with no pay schedule', () => {
+  it('warns about stretches with no pay entered', () => {
     const nextYearOnly = budget({
       people: [paidPerson('A', 2027, 500_00)],
       essentialsBalanceCents: 5000_00,
     });
-    const warnings = warningsFor(nextYearOnly);
-    expect(
-      warnings.some(
-        (w) =>
-          w.severity === 'warn' &&
-          w.message.includes('No income data for') &&
-          w.message.includes('September 2026'),
-      ),
-    ).toBe(true);
+    expect(warningsFor(nextYearOnly)).toContainEqual({
+      severity: 'warn',
+      message: 'A has no pay entered from Sep 25, 2026, so no deposits are planned after that.',
+    });
   });
 
-  it('errors when a paycheck cannot cover its share of the bills', () => {
+  it('errors when a paycheck cannot cover its transfers and lists errors first', () => {
     const tight = budget({
-      people: [paidPerson('A', 2026, 50_00)],
-      bills: [bill({ name: 'Electric', amountCents: 400_00, dueDay: 15, paidFrom: 'autopay' })],
-      essentialsBalanceCents: 5000_00,
+      people: [openEnded('A', 50_00)],
+      confirmedPlan: {
+        confirmedISO: '2026-09-25',
+        smoothing: 'top-up',
+        transfers: [{ personId: 'A', essentialsPerPaycheckCents: 100_00, autopayPerPaycheckCents: 0 }],
+      },
     });
     const warnings = warningsFor(tight);
-    expect(
-      warnings.some(
-        (w) => w.severity === 'error' && w.message.includes("A's October 2026 paycheck can't cover"),
-      ),
-    ).toBe(true);
-  });
-
-  it('warns about projected negative weeks and lists errors first', () => {
-    const broke = budget({
-      people: [paidPerson('A', 2026, 50_00)],
-      bills: [bill({ name: 'Rent', amountCents: 1000_00, dueDay: 1 })],
-      essentialsBalanceCents: 0,
+    expect(warnings[0]).toEqual({
+      severity: 'error',
+      message: "A's paycheck on Sep 30, 2026 is $50.00 short of their transfers.",
     });
-    const warnings = warningsFor(broke);
-    // Deposits keep essentials whole, so the shortfall lands in A's personal account.
-    expect(
-      warnings.some(
-        (w) =>
-          w.severity === 'warn' &&
-          w.message.includes("A's personal account") &&
-          w.message.includes('2026-09-30'),
-      ),
-    ).toBe(true);
-    expect(warnings[0].severity).toBe('error');
+    expect(warnings).toContainEqual(expect.objectContaining({
+      severity: 'warn',
+      message: expect.stringContaining("A's personal account goes negative on Sep 30, 2026"),
+    }));
   });
 
-  it('warns when the auto-pay account still needs opening funds', () => {
-    const unopened = budget({
-      people: [paidPerson('A', 2026, 500_00)],
-      bills: [bill({ name: 'Rent', amountCents: 700_00, dueDay: 27, paidFrom: 'autopay' })],
-      essentialsBalanceCents: 5000_00,
+  it('reports a mid-week dip below zero even when the week ends positive', () => {
+    const dip = budget({
+      oneOffs: [
+        oneOff({ id: 'Repair', kind: 'expense', amountCents: 100_00, dateISO: '2026-10-01' }),
+        oneOff({ id: 'Refund', kind: 'income', amountCents: 200_00, dateISO: '2026-10-05' }),
+      ],
     });
-    const warnings = warningsFor(unopened);
-    expect(
-      warnings.some(
-        (w) =>
-          w.severity === 'warn' &&
-          w.message.includes('auto-pay account needs $700.00 in opening funds'),
-      ),
-    ).toBe(true);
-    expect(
-      warnings.some(
-        (w) =>
-          w.severity === 'warn' && w.message.includes('auto-pay account is projected to go negative'),
-      ),
-    ).toBe(true);
+    const week = computeProjection(dip, start, 2, 'suggested', []).weeks[1];
+    expect(week.startISO).toBe('2026-09-30');
+    expect(week.essentials.endBalanceCents).toBe(100_00);
+    expect(warningsFor(dip)).toContainEqual(expect.objectContaining({
+      severity: 'error',
+      message: expect.stringContaining('The Essentials account goes negative on Oct 1, 2026'),
+    }));
   });
 
-  it('stays quiet about missing income when there are no people at all', () => {
-    expect(warningsFor(budget({ people: [] }))).toEqual([]);
+  it('warns when a bill account dips below its cushion without going negative', () => {
+    const low = budget({
+      essentialsBalanceCents: 50_00,
+      planSettings: { ...budget().planSettings, essentialsCushionCents: 100_00 },
+    });
+    expect(warningsFor(low)).toEqual([{
+      severity: 'warn',
+      message: 'The Essentials account drops below its $100.00 cushion on Sep 25, 2026.',
+    }]);
+  });
+
+  it('stays quiet when there are no people or charges', () => {
+    expect(warningsFor(budget())).toEqual([]);
   });
 });

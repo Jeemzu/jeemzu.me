@@ -1,6 +1,5 @@
 import type { BudgetData, MonthRef } from '../types';
 import type { AllocationResolver, PersonMonthAllocation } from '../lib/allocation';
-import type { DepositMode } from '../lib/funding';
 import { formatMoney } from '../lib/money';
 import { monthLabel } from '../lib/paydays';
 import { DataTable } from './DataTable';
@@ -11,7 +10,6 @@ interface Props {
   data: BudgetData;
   months: MonthRef[];
   allocationFor: AllocationResolver;
-  mode: DepositMode;
 }
 
 interface Row {
@@ -69,12 +67,12 @@ const COLUMNS: BudgetColumn<Row>[] = [
   },
 ];
 
-export function PersonalSplitCard({ data, months, allocationFor, mode }: Props) {
+export function PersonalSplitCard({ data, months, allocationFor }: Props) {
   if (data.people.length === 0 || months.length === 0) {
     return (
       <section className="card">
         <h3>Personal paycheck split</h3>
-        <p className="muted">Add people and their pay months to see what is left for personal spending.</p>
+        <p className="muted">Add people and their pay to see what is left for personal spending.</p>
       </section>
     );
   }
@@ -86,11 +84,8 @@ export function PersonalSplitCard({ data, months, allocationFor, mode }: Props) 
           <h3>
             Personal paycheck split — {person.name}
             <InfoTip>
-              What each paycheck deposits into each account using{' '}
-              {mode === 'flat' ? 'flat' : 'monthly minimum'} auto-pay and essentials deposits.
-              Personal is whatever is left after those two.
-              Locked contributions stay at the specified amount every paycheck; unlocked people
-              share the remaining account need proportionally.
+              What each paycheck deposits into each account under the fixed plan. Personal is
+              whatever is left after those two.
             </InfoTip>
           </h3>
           <DataTable

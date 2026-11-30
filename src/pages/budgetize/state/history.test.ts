@@ -48,11 +48,11 @@ describe('budget undo history', () => {
     expect(reloaded.future).toEqual([]);
   });
 
-  it('undoes multi-person schedule changes atomically and restores removed related data', () => {
+  it('undoes multi-person pay changes atomically and restores removed related data', () => {
     const people = [paidPerson('A', 2026, 100), paidPerson('B', 2026, 200)];
     const state = reduce(initialHistoryState, { type: 'hydrate', data: { ...data, people } });
     const edited = reduce(state, {
-      type: 'update-people', updates: people.map((p) => ({ id: p.id, patch: { schedule: [] } })),
+      type: 'update-people', updates: people.map((p) => ({ id: p.id, patch: { payPeriods: [] } })),
     });
     expect(edited.past).toHaveLength(1);
     expect(reduce(edited, { type: 'undo' }).data.people).toEqual(people);

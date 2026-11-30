@@ -13,7 +13,6 @@ const projection = computeProjection(
   new Date(2026, 9, 1),
   8,
   "suggested",
-  "minimum",
 );
 const call = () =>
   budgetChat("Pause rent.", [], budget, projection, "suggested", "2026-10-01");

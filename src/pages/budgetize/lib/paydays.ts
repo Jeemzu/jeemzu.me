@@ -1,13 +1,24 @@
 import type { MonthRef } from '../types';
 
-/** JS weekday index for Wednesday. */
-export const PAYDAY_WEEKDAY = 3;
+/** JS weekday index for Wednesday: legacy budgets' payday and the default week start. */
+export const DEFAULT_PAYDAY_WEEKDAY = 3;
 
 export function toISODate(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
+}
+
+export function addDays(d: Date, days: number): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days);
+}
+
+/** Whole days from `from` to `to`, immune to DST shifts. */
+export function daysBetween(from: Date, to: Date): number {
+  const a = Date.UTC(from.getFullYear(), from.getMonth(), from.getDate());
+  const b = Date.UTC(to.getFullYear(), to.getMonth(), to.getDate());
+  return Math.round((b - a) / 86_400_000);
 }
 
 export function daysInMonth(year: number, month: number): number {
@@ -19,10 +30,10 @@ export function resolveDueDay(year: number, month: number, dueDay: number): numb
   return Math.min(dueDay, daysInMonth(year, month));
 }
 
-/** Day numbers (1-based) of every Wednesday in the month. Always 4 or 5. */
-export function getPaydays(year: number, month: number): number[] {
+/** Day numbers (1-based) of every given weekday in the month (Wednesday by default). */
+export function getPaydays(year: number, month: number, weekday = DEFAULT_PAYDAY_WEEKDAY): number[] {
   const firstWeekday = new Date(year, month, 1).getDay();
-  const offset = (PAYDAY_WEEKDAY - firstWeekday + 7) % 7;
+  const offset = (weekday - firstWeekday + 7) % 7;
   const total = daysInMonth(year, month);
   const days: number[] = [];
   for (let day = 1 + offset; day <= total; day += 7) days.push(day);

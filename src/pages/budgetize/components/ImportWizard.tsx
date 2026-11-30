@@ -13,8 +13,6 @@ import {
 } from '../lib/importer';
 import { parseBackup } from '../lib/backup';
 import { formatMoney } from '../lib/money';
-import { monthLabel } from '../lib/paydays';
-import { monthlyGrossCents } from '../types';
 import type { BudgetData } from '../types';
 import { InfoTip } from './InfoTip';
 
@@ -382,25 +380,25 @@ export function ImportWizard({ dirty, hasData, onImport, onRestore, onClose }: P
                       <thead>
                         <tr>
                           <th>Person</th>
-                          <th>Months</th>
+                          <th>Pay periods</th>
                           <th>Range</th>
-                          <th>First month gross</th>
+                          <th>First paycheck</th>
                         </tr>
                       </thead>
                       <tbody>
                         {analysis.people.map((person) => {
-                          const first = person.schedule[0];
-                          const last = person.schedule[person.schedule.length - 1];
+                          const first = person.payPeriods[0];
+                          const last = person.payPeriods[person.payPeriods.length - 1];
                           return (
                             <tr key={person.name}>
                               <td>{person.name}</td>
-                              <td>{person.schedule.length}</td>
+                              <td>{person.payPeriods.length}</td>
                               <td>
                                 {first
-                                  ? `${monthLabel(first)} – ${monthLabel(last)}`
+                                  ? `${first.anchorISO} – ${last.endISO ?? 'ongoing'}`
                                   : '—'}
                               </td>
-                              <td>{first ? formatMoney(monthlyGrossCents(first)) : '—'}</td>
+                              <td>{first ? formatMoney(first.perPaycheckCents) : '—'}</td>
                             </tr>
                           );
                         })}

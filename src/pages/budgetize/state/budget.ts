@@ -1,15 +1,18 @@
 import type {
   Bill,
   BudgetData,
+  ConfirmedPlan,
   DebtAccount,
   DebtPaymentStrategy,
   ImportedPerson,
   OneOffEvent,
   PersonalExpense,
   PersonIncome,
+  PlanSettings,
   ScheduleOverride,
 } from '../types';
-import { compareMonthlyIncome, emptyBudget } from '../types';
+import { emptyBudget } from '../types';
+import { mergePayPeriods } from '../lib/paySchedule';
 import type { BudgetOp } from '../../../utils/budgetAgentApi';
 import { applyProposal } from '../lib/proposal';
 
@@ -51,6 +54,9 @@ export type Action =
   | { type: 'set-autopay-balance'; cents: number }
   | { type: 'set-projection-start'; iso: string | null }
   | { type: 'set-debt-strategy'; strategy: DebtPaymentStrategy }
+  | { type: 'set-plan-settings'; patch: Partial<PlanSettings> }
+  /** The only way the fixed transfers change; null reverts to the recommendation. */
+  | { type: 'confirm-plan'; plan: ConfirmedPlan | null }
   | { type: 'import-data'; payload: ImportPayload }
   | { type: 'restore'; data: BudgetData }
   /** Data loaded from the server — already saved, so it starts clean. */
@@ -61,20 +67,16 @@ export const initialState: AppState = { data: emptyBudget(), dirty: false };
 
 /**
  * Imported people keep the id and balance of an existing person with the same
- * name. Schedule months from the sheet overwrite what is stored; months the
- * sheet does not mention are left alone so hand-entered ones survive a re-import.
+ * name. Pay periods from the sheet overwrite the dates they cover; dates the
+ * sheet does not mention are left alone so hand-entered pay survives a re-import.
  */
 function mergePeople(current: PersonIncome[], imported: ImportedPerson[]): PersonIncome[] {
   return imported.map((person) => {
     const existing = current.find((p) => p.name.toLowerCase() === person.name.toLowerCase());
-    const schedule = new Map(
-      (existing?.schedule ?? []).map((entry) => [`${entry.year}-${entry.month}`, entry]),
-    );
-    for (const entry of person.schedule) schedule.set(`${entry.year}-${entry.month}`, entry);
     return {
       id: existing?.id ?? crypto.randomUUID(),
       name: person.name,
-      schedule: [...schedule.values()].sort(compareMonthlyIncome),
+      payPeriods: mergePayPeriods(existing?.payPeriods ?? [], person.payPeriods),
       personalBalanceCents: existing?.personalBalanceCents ?? 0,
       ...(existing?.autopayLockedPerPaycheckCents === undefined ? {} : {
         autopayLockedPerPaycheckCents: existing.autopayLockedPerPaycheckCents,
@@ -158,6 +160,10 @@ export function budgetReducer(state: AppState, action: Action): AppState {
           people: state.data.people.filter((p) => p.id !== action.id),
           oneOffs: state.data.oneOffs.filter((e) => e.personId !== action.id),
           personalExpenses: state.data.personalExpenses?.filter((e) => e.personId !== action.id),
+          confirmedPlan: state.data.confirmedPlan && {
+            ...state.data.confirmedPlan,
+            transfers: state.data.confirmedPlan.transfers.filter((t) => t.personId !== action.id),
+          },
         },
         dirty: true,
       };
@@ -238,6 +244,10 @@ export function budgetReducer(state: AppState, action: Action): AppState {
       return { data: { ...state.data, projectionStartISO: action.iso }, dirty: true };
     case 'set-debt-strategy':
       return { data: { ...state.data, debtStrategy: action.strategy }, dirty: true };
+    case 'set-plan-settings':
+      return { data: { ...state.data, planSettings: { ...state.data.planSettings, ...action.patch } }, dirty: true };
+    case 'confirm-plan':
+      return { data: { ...state.data, confirmedPlan: action.plan }, dirty: true };
     case 'import-data': {
       const bills = action.payload.bills
         ? [...action.payload.bills, ...state.data.bills.filter((bill) => bill.isSubscription)]

@@ -26,22 +26,44 @@ export interface Bill extends Recurrence {
   paidFrom: AccountSource;
 }
 
-/** One month of gross pay for one person. Months with no entry have no known income. */
+/**
+ * Legacy month of gross pay (pre-v10 budgets and workbook imports). Converted
+ * to pay periods on load; never stored on a person anymore.
+ */
 export interface MonthlyIncome {
   year: number;
   /** 0-based month index. */
   month: number;
-  /** Paydays in the month; imported from the sheet, otherwise the Wednesday count. */
   paycheckCount: number;
-  /** Gross deposit landing on each of those paydays. */
+  perPaycheckCents: number;
+}
+
+export type PayCadence = 'weekly' | 'biweekly' | 'semimonthly' | 'monthly';
+
+/**
+ * A stretch of steady pay from one source. Dates no period covers have unknown
+ * income, not zero. When periods overlap, the one with the latest `anchorISO`
+ * wins, so a new job supersedes an open-ended old one.
+ */
+export interface PayPeriod {
+  id: string;
+  /** Employer or source; may be empty. */
+  label: string;
+  cadence: PayCadence;
+  /** First payday; weekly and biweekly stride from it. */
+  anchorISO: string;
+  /** Inclusive last day of the period; null is open-ended. */
+  endISO: string | null;
+  /** Semimonthly: two days of month; monthly: one. 31 means month end. Weekend paydays move to the prior Friday. */
+  payDays: number[];
+  /** Gross deposit landing each payday. */
   perPaycheckCents: number;
 }
 
 export interface PersonIncome {
   id: string;
   name: string;
-  /** Gross pay per month; months absent from this list are left blank in the projection. */
-  schedule: MonthlyIncome[];
+  payPeriods: PayPeriod[];
   /** Current personal checking balance — the projection starting point. */
   personalBalanceCents: number;
   /** Null/omitted means proportional funding; zero is a locked $0 contribution. */
@@ -128,6 +150,47 @@ export interface BudgetData {
   /** yyyy-mm-dd the balances are as of and projections start from; null means today. */
   projectionStartISO: string | null;
   debtStrategy: DebtPaymentStrategy;
+  planSettings: PlanSettings;
+  /** Transfers actually set up at the bank; null until the user confirms a plan. */
+  confirmedPlan: ConfirmedPlan | null;
+}
+
+/**
+ * 'top-up': smallest steady transfer that covers a year of charges, plus a
+ * one-time deposit before the tightest stretch. 'raise': larger steady transfer
+ * with no top-up beyond what is due before the first payday.
+ */
+export type PlanSmoothing = 'top-up' | 'raise';
+
+export interface PlanSettings {
+  /** Floor the plan keeps each account above. */
+  essentialsCushionCents: number;
+  autopayCushionCents: number;
+  personalCushionCents: number;
+  smoothing: PlanSmoothing;
+}
+
+export interface PersonTransfer {
+  personId: string;
+  essentialsPerPaycheckCents: number;
+  autopayPerPaycheckCents: number;
+}
+
+export interface ConfirmedPlan {
+  confirmedISO: string;
+  smoothing: PlanSmoothing;
+  transfers: PersonTransfer[];
+}
+
+export const DEFAULT_CUSHION_CENTS = 25_000;
+
+export function defaultPlanSettings(): PlanSettings {
+  return {
+    essentialsCushionCents: DEFAULT_CUSHION_CENTS,
+    autopayCushionCents: DEFAULT_CUSHION_CENTS,
+    personalCushionCents: DEFAULT_CUSHION_CENTS,
+    smoothing: 'top-up',
+  };
 }
 
 export interface MonthRef {
@@ -139,7 +202,7 @@ export interface MonthRef {
 /** Person data as it comes from a workbook import (no id or balance yet). */
 export interface ImportedPerson {
   name: string;
-  schedule: MonthlyIncome[];
+  payPeriods: PayPeriod[];
 }
 
 /** Which debt payment amount budgeting math should use. */
@@ -154,17 +217,6 @@ export function plannedDebtPaymentCents(
   return debt.hasPromotion && debt.suggestedPaymentCents !== null
     ? debt.suggestedPaymentCents
     : debt.minPaymentCents;
-}
-
-/** The person's gross pay entry for a month, or null when that month has no income data. */
-export function findMonthlyIncome(person: PersonIncome, ref: MonthRef): MonthlyIncome | null {
-  return (
-    person.schedule.find((entry) => entry.year === ref.year && entry.month === ref.month) ?? null
-  );
-}
-
-export function monthlyGrossCents(entry: MonthlyIncome): number {
-  return entry.perPaycheckCents * entry.paycheckCount;
 }
 
 export function compareMonthlyIncome(a: MonthlyIncome, b: MonthlyIncome): number {
@@ -183,6 +235,8 @@ export function emptyBudget(): BudgetData {
     autopayBalanceCents: 0,
     projectionStartISO: null,
     debtStrategy: 'suggested',
+    planSettings: defaultPlanSettings(),
+    confirmedPlan: null,
   };
 }
 

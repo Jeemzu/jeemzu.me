@@ -1,7 +1,7 @@
 import type { BudgetData } from '../types';
-import { compareMonthlyIncome, monthlyRecurrence } from '../types';
+import { monthlyRecurrence } from '../types';
 import type { BudgetOp } from '../../../utils/budgetAgentApi';
-import { getPaydays } from './paydays';
+import { setMonthPay } from './paySchedule';
 
 /**
  * Applies assistant-proposed ops to a copy of the budget.
@@ -159,25 +159,13 @@ function applyOne(data: BudgetData, op: BudgetOp): BudgetData {
       ) {
         return data;
       }
-      const entry = {
-        year: op.year,
-        month: op.month,
-        paycheckCount: op.paycheckCount ?? getPaydays(op.year, op.month).length,
-        perPaycheckCents: op.perPaycheckCents,
-      };
+      const ref = { year: op.year, month: op.month };
+      const perPaycheckCents = op.perPaycheckCents;
       return {
         ...data,
         people: data.people.map((person) =>
           person.id === op.targetId
-            ? {
-                ...person,
-                schedule: [
-                  ...person.schedule.filter(
-                    (e) => !(e.year === entry.year && e.month === entry.month),
-                  ),
-                  entry,
-                ].sort(compareMonthlyIncome),
-              }
+            ? { ...person, payPeriods: setMonthPay(person.payPeriods, ref, perPaycheckCents) }
             : person,
         ),
       };

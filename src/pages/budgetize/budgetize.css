@@ -1322,6 +1322,58 @@
     color: var(--good);
   }
 
+  /* ---- Fixed plan ---- */
+  .fixed-plan {
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+  }
+
+  .fixed-plan-settings {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 0.6rem 1rem;
+  }
+
+  .fixed-plan-settings .field-label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+  }
+
+  .fixed-plan-confirm {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 0.75rem;
+  }
+
+  .bank-setup-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .bank-setup-head h4 {
+    margin: 0;
+  }
+
+  .bank-setup-steps {
+    margin: 0.4rem 0 0;
+    padding-left: 1.2rem;
+    font-size: 0.9rem;
+  }
+
+  .pay-days {
+    display: flex;
+    gap: 0.3rem;
+  }
+
+  .projection-table tr.balance-dip td:first-child {
+    box-shadow: inset 3px 0 0 var(--danger);
+  }
+
   /* ---- Auto-pay plan ---- */
   .autopay {
     display: flex;

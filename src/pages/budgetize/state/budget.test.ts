@@ -60,7 +60,7 @@ describe('budgetReducer settings actions', () => {
       autopayLockedPerPaycheckCents: 0, essentialsLockedPerPaycheckCents: 12345,
     });
     const state = budgetReducer({ data: { ...emptyBudget(), people: [person] }, dirty: false }, {
-      type: 'import-data', payload: { people: [{ name: 'alex', schedule: [] }] },
+      type: 'import-data', payload: { people: [{ name: 'alex', payPeriods: [] }] },
     });
     expect(state.data.people[0]).toMatchObject({
       id: person.id, autopayLockedPerPaycheckCents: 0, essentialsLockedPerPaycheckCents: 12345,

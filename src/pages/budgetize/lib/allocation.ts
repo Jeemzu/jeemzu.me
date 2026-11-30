@@ -1,8 +1,9 @@
-import type { AccountSource, BudgetData, DebtPaymentStrategy, MonthRef, PersonIncome } from '../types';
-import { findMonthlyIncome, monthlyGrossCents } from '../types';
-import { daysInMonth, getPaydays } from './paydays';
+import type { AccountSource, BudgetData, DebtPaymentStrategy, MonthRef, PersonTransfer } from '../types';
+import { daysInMonth } from './paydays';
 import { entriesOn } from './ledger';
-import { paycheckLock, unlockedShares } from './contributions';
+import { monthIncome } from './paySchedule';
+import { activeTransfers, computeFixedPlan } from './plan';
+import { resolveProjectionStart } from './recurrence';
 
 export { splitProportionally } from './contributions';
 
@@ -67,50 +68,31 @@ export interface MonthAllocation {
   people: PersonMonthAllocation[];
 }
 
-/** Paydays in a month when the user has not supplied a count. */
-export function defaultPaycheckCount(ref: MonthRef): number {
-  return getPaydays(ref.year, ref.month).length;
-}
-
 /**
- * Splits each person's gross pay for one month into auto-pay funding, shared
- * essentials funding, and the personal remainder. The household's auto-pay and
- * essentials needs are sized from the bills and debts themselves, then divided
- * across people in proportion to their share of that month's gross pay.
- * Months with no schedule entry contribute nothing so the projection can leave
- * them blank rather than guessing.
+ * One month of each person's pay split into the fixed transfers and the
+ * personal remainder. People with no pay period covering the month contribute
+ * nothing so views can leave them blank rather than guessing.
  */
 export function allocateMonth(
   data: BudgetData,
   ref: MonthRef,
-  strategy: DebtPaymentStrategy = 'suggested',
+  strategy: DebtPaymentStrategy,
+  transfers: PersonTransfer[],
 ): MonthAllocation {
-  const entries = data.people.map((person) => findMonthlyIncome(person, ref));
-  const grossMonthly = entries.map((entry) => (entry ? monthlyGrossCents(entry) : 0));
-  const hasIncome = entries.some((entry) => entry !== null);
-
-  const autopayNeed = hasIncome ? monthNeed(data, 'autopay', ref, strategy) : emptyNeed();
-  const essentialsNeed = hasIncome ? monthNeed(data, 'shared', ref, strategy) : emptyNeed();
-  const autopayNeedCents = autopayNeed.totalCents;
-  const essentialsNeedCents = essentialsNeed.totalCents;
-  const sharesFor = (account: AccountSource, need: number) => {
-    const locks = data.people.map((person, i) => entries[i] ? paycheckLock(person, account) : null);
-    const lockedTotal = locks.reduce<number>(
-      (sum, lock, i) => sum + (lock ?? 0) * (entries[i]?.paycheckCount ?? 0), 0);
-    const shares = unlockedShares(need - lockedTotal, grossMonthly, entries.map(Boolean), locks);
-    return shares;
-  };
-  const autopayShares = sharesFor('autopay', autopayNeedCents);
-  const essentialsShares = sharesFor('shared', essentialsNeedCents);
+  const incomes = data.people.map((person) => monthIncome(person, ref));
+  const hasIncome = incomes.some((income) => income.known);
+  const autopayNeed = monthNeed(data, 'autopay', ref, strategy);
+  const essentialsNeed = monthNeed(data, 'shared', ref, strategy);
 
   const people: PersonMonthAllocation[] = data.people.map((person, i) => {
-    const entry = entries[i];
-    if (!entry) {
+    const income = incomes[i];
+    const transfer = transfers[i];
+    if (!income.known) {
       return {
         personId: person.id,
         name: person.name,
         hasIncome: false,
-        paycheckCount: defaultPaycheckCount(ref),
+        paycheckCount: 0,
         grossPerPaycheckCents: 0,
         grossMonthlyCents: 0,
         autopayPerPaycheckCents: 0,
@@ -118,22 +100,19 @@ export function allocateMonth(
         personalPerPaycheckCents: 0,
       };
     }
-    const count = Math.max(1, entry.paycheckCount);
-    const autopayPerPaycheckCents = paycheckLock(person, 'autopay')
-      ?? Math.ceil((autopayShares[i] ?? 0) / count);
-    const essentialsPerPaycheckCents = paycheckLock(person, 'shared')
-      ?? Math.ceil((essentialsShares[i] ?? 0) / count);
+    const autopayPerPaycheckCents = transfer?.autopayPerPaycheckCents ?? 0;
+    const essentialsPerPaycheckCents = transfer?.essentialsPerPaycheckCents ?? 0;
     return {
       personId: person.id,
       name: person.name,
       hasIncome: true,
-      paycheckCount: entry.paycheckCount,
-      grossPerPaycheckCents: entry.perPaycheckCents,
-      grossMonthlyCents: grossMonthly[i],
+      paycheckCount: income.paycheckCount,
+      grossPerPaycheckCents: income.perPaycheckCents,
+      grossMonthlyCents: income.grossCents,
       autopayPerPaycheckCents,
       essentialsPerPaycheckCents,
       personalPerPaycheckCents:
-        entry.perPaycheckCents - autopayPerPaycheckCents - essentialsPerPaycheckCents,
+        income.perPaycheckCents - autopayPerPaycheckCents - essentialsPerPaycheckCents,
     };
   });
 
@@ -142,39 +121,33 @@ export function allocateMonth(
     hasIncome,
     autopayNeed,
     essentialsNeed,
-    autopayNeedCents,
-    essentialsNeedCents,
-    grossMonthlyCents: grossMonthly.reduce((a, b) => a + b, 0),
+    autopayNeedCents: autopayNeed.totalCents,
+    essentialsNeedCents: essentialsNeed.totalCents,
+    grossMonthlyCents: incomes.reduce((sum, income) => sum + income.grossCents, 0),
     people,
   };
 }
 
 export type AllocationResolver = (ref: MonthRef) => MonthAllocation;
 
-/** Memoized `allocateMonth` for callers that walk many dates across a few months. */
+/**
+ * Memoized `allocateMonth`. Without explicit transfers it uses the active ones
+ * (confirmed, else recommended) planned from the budget's projection start.
+ */
 export function createAllocator(
   data: BudgetData,
-  strategy: DebtPaymentStrategy = 'suggested',
+  strategy: DebtPaymentStrategy = data.debtStrategy,
+  transfers: PersonTransfer[] = activeTransfers(
+    data, computeFixedPlan(data, resolveProjectionStart(data.projectionStartISO), strategy)),
 ): AllocationResolver {
   const cache = new Map<string, MonthAllocation>();
   return (ref: MonthRef): MonthAllocation => {
     const key = `${ref.year}-${ref.month}`;
     let allocation = cache.get(key);
     if (!allocation) {
-      allocation = allocateMonth(data, ref, strategy);
+      allocation = allocateMonth(data, ref, strategy, transfers);
       cache.set(key, allocation);
     }
     return allocation;
   };
-}
-
-/** Every month the budget has income data for, in calendar order. */
-export function scheduledMonths(people: PersonIncome[]): MonthRef[] {
-  const seen = new Map<string, MonthRef>();
-  for (const person of people) {
-    for (const entry of person.schedule) {
-      seen.set(`${entry.year}-${entry.month}`, { year: entry.year, month: entry.month });
-    }
-  }
-  return [...seen.values()].sort((a, b) => a.year - b.year || a.month - b.month);
 }

@@ -1,6 +1,6 @@
-import type { Bill, DebtAccount, MonthlyIncome, PersonIncome } from './types';
-import { monthlyRecurrence } from './types';
-import { getPaydays } from './lib/paydays';
+import type { Bill, BudgetData, DebtAccount, MonthlyIncome, PayPeriod, PersonIncome } from './types';
+import { emptyBudget, monthlyRecurrence } from './types';
+import { getPaydays, toISODate } from './lib/paydays';
 
 /** A full calendar year of identical gross paychecks, with counts from the Wednesday calendar. */
 export function yearSchedule(year: number, perPaycheckCents: number): MonthlyIncome[] {
@@ -12,25 +12,51 @@ export function yearSchedule(year: number, perPaycheckCents: number): MonthlyInc
   }));
 }
 
+export function payPeriod(partial: Partial<PayPeriod> & Pick<PayPeriod, 'anchorISO' | 'perPaycheckCents'>): PayPeriod {
+  return {
+    id: `${partial.anchorISO}-${partial.cadence ?? 'weekly'}`,
+    label: '',
+    cadence: 'weekly',
+    endISO: null,
+    payDays: [],
+    ...partial,
+  };
+}
+
 export function person(
   partial: Partial<PersonIncome> & Pick<PersonIncome, 'name'>,
 ): PersonIncome {
   return {
     id: partial.name,
-    schedule: [],
+    payPeriods: [],
     personalBalanceCents: 0,
     ...partial,
   };
 }
 
-/** Person paid `perPaycheckCents` every payday of `year`. */
+/** Person paid `perPaycheckCents` every Wednesday of `year`. */
 export function paidPerson(
   name: string,
   year: number,
   perPaycheckCents: number,
   partial: Partial<PersonIncome> = {},
 ): PersonIncome {
-  return person({ name, schedule: yearSchedule(year, perPaycheckCents), ...partial });
+  const firstWednesday = new Date(year, 0, getPaydays(year, 0)[0]);
+  return person({
+    name,
+    payPeriods: [payPeriod({ anchorISO: toISODate(firstWednesday), endISO: `${year}-12-31`, perPaycheckCents })],
+    ...partial,
+  });
+}
+
+/** An empty budget with overrides, plan cushions zeroed unless given. */
+export function budget(partial: Partial<BudgetData> = {}): BudgetData {
+  const base = emptyBudget();
+  return {
+    ...base,
+    planSettings: { ...base.planSettings, essentialsCushionCents: 0, autopayCushionCents: 0, personalCushionCents: 0 },
+    ...partial,
+  };
 }
 
 export function bill(

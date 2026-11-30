@@ -1,7 +1,8 @@
 import type { BudgetData, DebtPaymentStrategy, OneOffAccount } from '../types';
 import { plannedDebtPaymentCents } from '../types';
-import { getPaydays, toISODate } from './paydays';
+import { toISODate } from './paydays';
 import { createAllocator, type AllocationResolver } from './allocation';
+import { monthIncome } from './paySchedule';
 import { personalExpenseOccursOn } from './personalPlanning';
 import { daysInMonth } from './paydays';
 import {
@@ -56,7 +57,10 @@ export interface CategoryTotal {
 }
 
 export interface MonthSummary {
+  /** Days anyone is paid. */
   paydays: number[];
+  /** Everyone's gross landing each payday. */
+  paydayIncome: { day: number; cents: number }[];
   /** False when nobody has income data for this month; income totals are then 0. */
   incomeKnown: boolean;
   /** Everyone's deposits into all accounts this month, including one-off income. */
@@ -93,8 +97,17 @@ export function computeMonthSummary(
   strategy: DebtPaymentStrategy = 'suggested',
   allocationFor: AllocationResolver = createAllocator(data, strategy),
 ): MonthSummary {
-  const paydays = getPaydays(year, month);
   const allocation = allocationFor({ year, month });
+  const byDay = new Map<number, number>();
+  for (const person of data.people) {
+    for (const payday of monthIncome(person, { year, month }).paydays) {
+      byDay.set(payday.day, (byDay.get(payday.day) ?? 0) + payday.cents);
+    }
+  }
+  const paydayIncome = [...byDay.entries()]
+    .map(([day, cents]) => ({ day, cents }))
+    .sort((a, b) => a.day - b.day);
+  const paydays = paydayIncome.map((p) => p.day);
   const essentialsIncomeCents = allocation.people.reduce(
     (sum, p) => sum + p.essentialsPerPaycheckCents * p.paycheckCount,
     0,
@@ -214,8 +227,7 @@ export function computeMonthSummary(
     (sum, p) => sum + p.autopayPerPaycheckCents * p.paycheckCount,
     0,
   );
-  // Essentials and auto-pay deposits are sized to the bills, so what is left over
-  // is whatever gross pay and one-off income the outflows did not consume.
+  // What is left over is whatever gross pay and one-off income the outflows did not consume.
   const remainingCents = incomeCents - outflowTotalCents;
   const perPaydayCents = paydays.length > 0 ? Math.round(remainingCents / paydays.length) : 0;
 
@@ -250,6 +262,7 @@ export function computeMonthSummary(
 
   return {
     paydays,
+    paydayIncome,
     incomeKnown: allocation.hasIncome,
     incomeCents,
     essentialsIncomeCents,

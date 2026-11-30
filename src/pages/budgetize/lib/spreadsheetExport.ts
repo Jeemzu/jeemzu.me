@@ -1,6 +1,7 @@
 import { utils, write } from 'xlsx';
 import type { AccountSource, BudgetData, OneOffAccount } from '../types';
-import { monthlyGrossCents, plannedDebtPaymentCents } from '../types';
+import { plannedDebtPaymentCents } from '../types';
+import { CADENCE_LABELS, monthIncome, payPeriodMonths } from './paySchedule';
 import { rankDebtPriority } from './debtPriority';
 import { downloadBlob } from './download';
 
@@ -49,6 +50,18 @@ export function buildExportSheets(data: BudgetData, asOf: Date): ExportSheet[] {
         ]),
         ['Balances as of', data.projectionStartISO ?? 'today'],
         ['Debt payment strategy', data.debtStrategy],
+        ['Essentials cushion', dollars(data.planSettings.essentialsCushionCents)],
+        ['Auto-pay cushion', dollars(data.planSettings.autopayCushionCents)],
+        ['Personal cushion', dollars(data.planSettings.personalCushionCents)],
+        ['Plan smoothing', data.planSettings.smoothing],
+        ['Plan confirmed', data.confirmedPlan?.confirmedISO ?? null],
+        ...data.people.flatMap((p): Cell[][] => {
+          const transfer = data.confirmedPlan?.transfers.find((t) => t.personId === p.id);
+          return transfer ? [
+            [`${p.name} per-paycheck essentials transfer`, dollars(transfer.essentialsPerPaycheckCents)],
+            [`${p.name} per-paycheck auto-pay transfer`, dollars(transfer.autopayPerPaycheckCents)],
+          ] : [];
+        }),
       ],
     },
     {
@@ -56,17 +69,35 @@ export function buildExportSheets(data: BudgetData, asOf: Date): ExportSheet[] {
       rows: [
         ['Person', 'Year', 'Month', 'Month name', 'Paychecks', 'Per paycheck', 'Monthly gross'],
         ...data.people.flatMap((p) =>
-          [...p.schedule]
-            .sort((a, b) => a.year - b.year || a.month - b.month)
-            .map((entry): Cell[] => [
+          payPeriodMonths([p], { year: asOf.getFullYear(), month: asOf.getMonth() })
+            .map((ref) => ({ ref, income: monthIncome(p, ref) }))
+            .filter(({ income }) => income.paycheckCount > 0)
+            .map(({ ref, income }): Cell[] => [
               p.name,
-              entry.year,
-              entry.month + 1,
-              MONTH_NAMES[entry.month],
-              entry.paycheckCount,
-              dollars(entry.perPaycheckCents),
-              dollars(monthlyGrossCents(entry)),
+              ref.year,
+              ref.month + 1,
+              MONTH_NAMES[ref.month],
+              income.paycheckCount,
+              dollars(income.perPaycheckCents),
+              dollars(income.grossCents),
             ]),
+        ),
+      ],
+    },
+    {
+      name: 'Pay periods',
+      rows: [
+        ['Person', 'Label', 'Cadence', 'Starts', 'Ends', 'Pay days', 'Per paycheck'],
+        ...data.people.flatMap((p) =>
+          p.payPeriods.map((period): Cell[] => [
+            p.name,
+            period.label,
+            CADENCE_LABELS[period.cadence],
+            period.anchorISO,
+            period.endISO,
+            period.payDays.join(', '),
+            dollars(period.perPaycheckCents),
+          ]),
         ),
       ],
     },

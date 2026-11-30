@@ -3,6 +3,16 @@ import { BILL_CATEGORY, computeMonthSummary, DEBT_CATEGORY, resolveDueDay } from
 import type { BudgetData } from '../types';
 import { emptyBudget } from '../types';
 import { bill, debt, paidPerson } from '../testFixtures';
+import { createAllocator } from './allocation';
+
+/** Pins each person's fixed transfers so month math doesn't depend on the plan's start date. */
+function fixed(data: BudgetData, essentialsPerPaycheckCents: number, autopayPerPaycheckCents = 0) {
+  return createAllocator(data, 'suggested', data.people.map((p) => ({
+    personId: p.id,
+    essentialsPerPaycheckCents,
+    autopayPerPaycheckCents,
+  })));
+}
 
 function budget(partial: Partial<BudgetData>): BudgetData {
   return { ...emptyBudget(), ...partial };
@@ -49,12 +59,12 @@ describe('computeMonthSummary', () => {
   });
 
   it('computes a five-payday month (September 2026)', () => {
-    const summary = computeMonthSummary(data, 2026, 8);
+    const summary = computeMonthSummary(data, 2026, 8, 'suggested', fixed(data, 840_00));
     expect(summary.paydays).toHaveLength(5);
     expect(summary.incomeKnown).toBe(true);
     expect(summary.incomeCents).toBe(11500_00);
-    // Essentials deposits are sized to the shared bills themselves.
-    expect(summary.essentialsIncomeCents).toBe(3640_00);
+    // Fixed transfers land once per paycheck, so a five-payday month deposits more.
+    expect(summary.essentialsIncomeCents).toBe(4200_00);
     expect(summary.billsTotalCents).toBe(3640_00);
     expect(summary.debtsTotalCents).toBe(0);
     expect(summary.remainingCents).toBe(7860_00);
@@ -105,16 +115,18 @@ describe('computeMonthSummary', () => {
         bill({ name: 'Rent', amountCents: 1000_00, dueDay: 1, paidFrom: 'shared' }),
       ],
     });
+    const allocator = fixed(withAutopay, 250_00, 100_00);
     // October 2026: 4 paydays → funding = 4 × $100.
-    const summary = computeMonthSummary(withAutopay, 2026, 9);
+    const summary = computeMonthSummary(withAutopay, 2026, 9, 'suggested', allocator);
     expect(summary.autopayFundingCents).toBe(400_00);
     expect(summary.essentialsIncomeCents).toBe(1000_00);
+    expect(summary.accounts.personal.depositsCents).toBe(4 * (500_00 - 350_00));
     expect(summary.outflowTotalCents).toBe(1400_00);
     expect(summary.remainingCents).toBe(600_00);
 
-    // September 2026 pays five times, so the same need spreads thinner per payday.
-    const five = computeMonthSummary(withAutopay, 2026, 8);
-    expect(five.autopayFundingCents).toBe(400_00);
+    // September 2026 pays five times, so the fixed transfer lands five times.
+    const five = computeMonthSummary(withAutopay, 2026, 8, 'suggested', allocator);
+    expect(five.autopayFundingCents).toBe(500_00);
     expect(five.remainingCents).toBe(2500_00 - 1400_00);
   });
 

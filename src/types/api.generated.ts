@@ -1406,6 +1406,13 @@ export interface components {
             autopayBalanceCents?: number;
             projectionStartISO?: string | null;
             debtStrategy?: string | null;
+            planSettings?: components["schemas"]["BudgetPlanSettingsDto"];
+            confirmedPlan?: components["schemas"]["BudgetConfirmedPlanDto"];
+        };
+        BudgetConfirmedPlanDto: {
+            confirmedISO: string;
+            smoothing?: string | null;
+            transfers?: components["schemas"]["BudgetPersonTransferDto"][] | null;
         };
         BudgetDebtDto: {
             id: string;
@@ -1505,9 +1512,20 @@ export interface components {
             amountCents?: number | null;
             note?: string | null;
         };
+        BudgetPayPeriodDto: {
+            id: string;
+            label?: string | null;
+            cadence: string;
+            anchorISO: string;
+            endISO?: string | null;
+            payDays?: number[] | null;
+            /** Format: int32 */
+            perPaycheckCents?: number;
+        };
         BudgetPersonDto: {
             id: string;
             name: string;
+            payPeriods?: components["schemas"]["BudgetPayPeriodDto"][] | null;
             schedule?: components["schemas"]["BudgetMonthlyIncomeDto"][] | null;
             /** Format: int32 */
             personalBalanceCents?: number;
@@ -1519,6 +1537,22 @@ export interface components {
             autopayLockedMonthlyCents?: number | null;
             /** Format: int32 */
             essentialsLockedMonthlyCents?: number | null;
+        };
+        BudgetPersonTransferDto: {
+            personId: string;
+            /** Format: int32 */
+            essentialsPerPaycheckCents?: number;
+            /** Format: int32 */
+            autopayPerPaycheckCents?: number;
+        };
+        BudgetPlanSettingsDto: {
+            /** Format: int32 */
+            essentialsCushionCents?: number;
+            /** Format: int32 */
+            autopayCushionCents?: number;
+            /** Format: int32 */
+            personalCushionCents?: number;
+            smoothing?: string | null;
         };
         BudgetPersonalExpenseDto: {
             id: string;

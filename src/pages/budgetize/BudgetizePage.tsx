@@ -21,12 +21,13 @@ import { computeMonthSummary } from "./lib/schedule";
 import { addMonths, monthLabel, toISODate } from "./lib/paydays";
 import { resolveProjectionStart } from "./lib/recurrence";
 import {
-  computeProjection,
   PROJECTION_RANGES,
   weeksForRange,
   type ProjectionRange,
 } from "./lib/projection";
-import { computeFundingPlan, createFundedAllocator } from "./lib/funding";
+import { createAllocator } from "./lib/allocation";
+import { weekStartWeekday } from "./lib/paySchedule";
+import { computePlanStatus } from "./lib/planStatus";
 import { computeFundingWarnings } from "./lib/warnings";
 import { computeDebtPayoffRecommendation } from "./lib/debtRecommendation";
 import { parseBudgetData, serializeBackup } from "./lib/backup";
@@ -41,7 +42,7 @@ import { DebtsEditor } from "./components/DebtsEditor";
 import { OverridesEditor } from "./components/OverridesEditor";
 import { OneOffsEditor } from "./components/OneOffsEditor";
 import { ProjectionView } from "./components/ProjectionView";
-import { AccountPlanCard } from "./components/AccountPlanCard";
+import { FixedPlanCard } from "./components/FixedPlanCard";
 import { DebtPayoffCard } from "./components/DebtPayoffCard";
 import { PersonalSplitCard } from "./components/PersonalSplitCard";
 import { PersonalExpensesEditor } from "./components/PersonalExpensesEditor";
@@ -49,7 +50,6 @@ import { InfoTip } from "./components/InfoTip";
 import { BudgetNotifications, type BudgetNotification } from "./components/BudgetNotifications";
 import { BudgetAssistant } from "./components/BudgetAssistant";
 import { useProjectionRange } from "./components/useProjectionRange";
-import { useDepositMode } from "./components/useDepositMode";
 import { useAuthStore } from "../../stores/authStore";
 import { deleteBudget, loadBudget, saveBudget } from "../../utils/budgetApi";
 import UserAuthModal from "../../components/shared/UserAuthModal";
@@ -166,10 +166,9 @@ function BudgetWorkspace() {
     [start],
   );
   const [projectionRange, setProjectionRange] = useProjectionRange();
-  const [depositMode, setDepositMode] = useDepositMode();
   const weekCount = useMemo(
-    () => weeksForRange(projectionRange, start),
-    [projectionRange, start],
+    () => weeksForRange(projectionRange, start, weekStartWeekday(state.data.people)),
+    [projectionRange, start, state.data.people],
   );
   const rangeLabel =
     PROJECTION_RANGES.find((r) => r.value === projectionRange)?.label ??
@@ -179,24 +178,29 @@ function BudgetWorkspace() {
     setMonthRef(startMonth);
   }, [startMonth]);
 
-  const fundingPlan = useMemo(
-    () => computeFundingPlan(state.data, start, strategy),
+  const planStatus = useMemo(
+    () => computePlanStatus(state.data, start, strategy),
     [state.data, start, strategy],
   );
   const allocationFor = useMemo(
-    () => createFundedAllocator(state.data, fundingPlan, depositMode, strategy),
-    [state.data, fundingPlan, depositMode, strategy],
+    () => createAllocator(state.data, strategy, planStatus.transfers),
+    [state.data, strategy, planStatus],
+  );
+  const planMonths = useMemo(
+    () =>
+      Array.from({ length: 12 }, (_, i) => addMonths(startMonth, i)),
+    [startMonth],
   );
   const debtRecommendation = useMemo(
     () =>
       computeDebtPayoffRecommendation(
         state.data,
         start,
-        fundingPlan,
-        depositMode,
+        planStatus.plan,
+        planStatus.transfers,
         strategy,
       ),
-    [state.data, start, fundingPlan, depositMode, strategy],
+    [state.data, start, planStatus, strategy],
   );
 
   const summary = useMemo(
@@ -211,29 +215,10 @@ function BudgetWorkspace() {
     [state.data, monthRef, strategy, allocationFor],
   );
 
-  const fundingWarnings = useMemo(() => {
-    const projection = computeProjection(
-      state.data,
-      start,
-      weekCount,
-      strategy,
-      depositMode,
-    );
-    return computeFundingWarnings(
-      state.data,
-      projection,
-      fundingPlan,
-      allocationFor,
-    );
-  }, [
-    state.data,
-    start,
-    weekCount,
-    strategy,
-    depositMode,
-    fundingPlan,
-    allocationFor,
-  ]);
+  const fundingWarnings = useMemo(
+    () => computeFundingWarnings(state.data, planStatus),
+    [state.data, planStatus],
+  );
 
   const load = useCallback(async () => {
     setLoadState("loading");
@@ -834,31 +819,6 @@ function BudgetWorkspace() {
                   ))}
                 </select>
               </div>
-              <div className="strategy-toggle">
-                <span id="deposit-mode-label">Deposits</span>
-                <div
-                  className="seg"
-                  role="group"
-                  aria-labelledby="deposit-mode-label"
-                >
-                  <button
-                    type="button"
-                    className={depositMode === "minimum" ? "active" : ""}
-                    title="Each month's smallest deposit that keeps auto-pay and essentials from going negative"
-                    onClick={() => setDepositMode("minimum")}
-                  >
-                    Monthly minimum
-                  </button>
-                  <button
-                    type="button"
-                    className={depositMode === "flat" ? "active" : ""}
-                    title="One amount every Wednesday, sized so auto-pay and essentials never go negative"
-                    onClick={() => setDepositMode("flat")}
-                  >
-                    Flat weekly
-                  </button>
-                </div>
-              </div>
             </div>
 
             {isEmpty && (
@@ -917,13 +877,6 @@ function BudgetWorkspace() {
                       <UpcomingList
                         monthRef={monthRef}
                         summary={summary}
-                        paydayDepositCents={
-                          summary.paydays.length > 0
-                            ? Math.round(
-                                summary.incomeCents / summary.paydays.length,
-                              )
-                            : 0
-                        }
                       />
                     </section>
                     <section className="card">
@@ -942,13 +895,13 @@ function BudgetWorkspace() {
                     {rangeLabel} balance projection
                     <InfoTip>
                       Balances at the end of each week; click a week to see each
-                      day. Weeks start on payday Wednesdays, and the first row
+                      day. Weeks start on payday, and the first row
                       covers the start date (today unless “Plan from” is set)
                       through the day before the next payday. Each paycheck is
                       carved into auto-pay funding, shared essentials, and a
                       personal remainder; every bill and debt drafts from the
                       account it&apos;s flagged “Paid from”. Highlighted rows
-                      include a payday in a month with no pay schedule, so its
+                      include a payday with no pay period, so its
                       deposits are unknown rather than zero. Hover a “Payments
                       due” cell for the item list.
                     </InfoTip>
@@ -958,7 +911,6 @@ function BudgetWorkspace() {
                     start={start}
                     weekCount={weekCount}
                     strategy={strategy}
-                    mode={depositMode}
                     onSetEssentialsBalance={(cents) =>
                       dispatch({ type: "set-essentials-balance", cents })
                     }
@@ -967,29 +919,31 @@ function BudgetWorkspace() {
                     }
                   />
                 </section>
-                <div className="card-row">
-                  <section className="card">
-                    <h3>Auto-pay account plan</h3>
-                    <AccountPlanCard
-                      data={state.data}
-                      plan={fundingPlan}
-                      account="autopay"
-                    />
-                  </section>
-                  <section className="card">
-                    <h3>Essentials account plan</h3>
-                    <AccountPlanCard
-                      data={state.data}
-                      plan={fundingPlan}
-                      account="shared"
-                    />
-                  </section>
-                </div>
+                <section className="card">
+                  <h3>Fixed transfers</h3>
+                  <FixedPlanCard
+                    data={state.data}
+                    start={start}
+                    status={planStatus}
+                    onSettings={(patch) =>
+                      dispatch({ type: "set-plan-settings", patch })
+                    }
+                    onConfirm={(smoothing) =>
+                      dispatch({
+                        type: "confirm-plan",
+                        plan: {
+                          confirmedISO: toISODate(new Date()),
+                          smoothing,
+                          transfers: planStatus.plan.variants[smoothing].transfers,
+                        },
+                      })
+                    }
+                  />
+                </section>
                 <PersonalSplitCard
                   data={state.data}
-                  months={fundingPlan.months}
+                  months={planMonths}
                   allocationFor={allocationFor}
-                  mode={depositMode}
                 />
               </>
             )}
@@ -1041,7 +995,6 @@ function BudgetWorkspace() {
                     start={start}
                     weekCount={weekCount}
                     strategy={strategy}
-                    mode={depositMode}
                     personalPersonId={null}
                     onSetPersonalBalance={(id, cents) =>
                       dispatch({
@@ -1076,7 +1029,6 @@ function BudgetWorkspace() {
                       start={start}
                       weekCount={weekCount}
                       strategy={strategy}
-                      mode={depositMode}
                       personalPersonId={person.id}
                       onSetPersonalBalance={(id, cents) =>
                         dispatch({
@@ -1099,7 +1051,6 @@ function BudgetWorkspace() {
                   start={start}
                   weekCount={weekCount}
                   strategy={strategy}
-                  mode={depositMode}
                   onApplyProposal={(ops) =>
                     dispatch({ type: "apply-proposal", ops })
                   }
@@ -1113,11 +1064,9 @@ function BudgetWorkspace() {
                   <h3>
                     Income &amp; people
                     <InfoTip>
-                      Paychecks land every Wednesday, and the count comes from
-                      the calendar. Each paycheck is carved into auto-pay
-                      funding, shared essentials, and whatever is left as
-                      personal spending. Months with no row stay blank in the
-                      projection.
+                      Each paycheck is carved into auto-pay, shared essentials,
+                      and whatever is left as personal spending. Dates with no
+                      pay period stay blank in the projection.
                     </InfoTip>
                   </h3>
                   <PeopleEditor
@@ -1129,16 +1078,13 @@ function BudgetWorkspace() {
                         person: {
                           id: crypto.randomUUID(),
                           name: "New person",
-                          schedule: [],
+                          payPeriods: [],
                           personalBalanceCents: 0,
                         },
                       })
                     }
                     onUpdate={(id, patch) =>
                       dispatch({ type: "update-person", id, patch })
-                    }
-                    onUpdateMany={(updates) =>
-                      dispatch({ type: "update-people", updates })
                     }
                     onRemove={(id) => dispatch({ type: "remove-person", id })}
                   />

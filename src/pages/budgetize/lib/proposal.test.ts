@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyProposal } from './proposal';
 import { computeMonthSummary } from './schedule';
+import { monthIncome } from './paySchedule';
 import type { BudgetOp } from '../../../utils/budgetAgentApi';
 import type { BudgetData } from '../types';
 import { emptyBudget } from '../types';
@@ -82,15 +83,13 @@ describe('applyProposal', () => {
       },
     ]);
 
-    const schedule = next.people[0].schedule;
-    expect(schedule).toHaveLength(12);
-    expect(schedule[11]).toEqual({
-      year: 2026,
-      month: 11,
-      paycheckCount: 5,
-      perPaycheckCents: 700_00,
-    });
-    expect(schedule[0].perPaycheckCents).toBe(500_00);
+    const person = next.people[0];
+    expect(person.payPeriods.map((p) => [p.anchorISO, p.endISO, p.perPaycheckCents])).toEqual([
+      ['2026-01-07', '2026-11-30', 500_00],
+      ['2026-12-02', '2026-12-31', 700_00],
+    ]);
+    expect(monthIncome(person, { year: 2026, month: 11 })).toMatchObject({ paycheckCount: 5, perPaycheckCents: 700_00 });
+    expect(monthIncome(person, { year: 2026, month: 0 }).perPaycheckCents).toBe(500_00);
   });
 
   it('drops overrides belonging to a bill it deletes', () => {

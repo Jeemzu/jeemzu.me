@@ -3,19 +3,25 @@ import type {
   Bill,
   BudgetData,
   DebtAccount,
+  ConfirmedPlan,
   MonthlyIncome,
   OneOffEvent,
+  PayCadence,
+  PayPeriod,
   PersonIncome,
   PersonalExpense,
+  PersonTransfer,
+  PlanSettings,
   Recurrence,
   RecurrenceFrequency,
   ScheduleOverride,
 } from '../types';
-import { compareMonthlyIncome, monthlyRecurrence } from '../types';
+import { compareMonthlyIncome, defaultPlanSettings, monthlyRecurrence } from '../types';
 import { getPaydays } from './paydays';
+import { periodsFromMonthlySchedule } from './paySchedule';
 import { parseISODate } from './recurrence';
 
-export const BACKUP_VERSION = 9;
+export const BACKUP_VERSION = 10;
 const APP_ID = 'budgetize-me';
 
 export interface BackupFile {
@@ -253,8 +259,8 @@ function sanitizePerson(raw: unknown, index: number): PersonIncome | string {
   const name = typeof obj.name === 'string' ? obj.name.trim() : '';
   if (!name) return `Person #${index + 1} is missing a name.`;
   if (!isSignedCents(obj.personalBalanceCents)) return `"${name}" has an invalid personal balance.`;
-  const schedule = sanitizeSchedule(obj, name);
-  if (typeof schedule === 'string') return schedule;
+  const payPeriods = sanitizePayPeriods(obj, name);
+  if (typeof payPeriods === 'string') return payPeriods;
   // Earlier locks used monthly field names; preserve the entered number as a paycheck amount.
   const autopayLock = obj.autopayLockedPerPaycheckCents !== undefined
     ? obj.autopayLockedPerPaycheckCents : obj.autopayLockedMonthlyCents;
@@ -266,7 +272,7 @@ function sanitizePerson(raw: unknown, index: number): PersonIncome | string {
   return {
     id: readId(obj),
     name,
-    schedule,
+    payPeriods,
     personalBalanceCents: obj.personalBalanceCents,
     ...(autopayLock === undefined ? {} : {
       autopayLockedPerPaycheckCents: autopayLock,
@@ -275,6 +281,88 @@ function sanitizePerson(raw: unknown, index: number): PersonIncome | string {
       essentialsLockedPerPaycheckCents: essentialsLock,
     }),
   };
+}
+
+const CADENCES: PayCadence[] = ['weekly', 'biweekly', 'semimonthly', 'monthly'];
+
+/** Version 10+ pay periods; older people carry a monthly schedule that is converted. */
+function sanitizePayPeriods(obj: Record<string, unknown>, name: string): PayPeriod[] | string {
+  if (obj.payPeriods === undefined || obj.payPeriods === null) {
+    const schedule = sanitizeSchedule(obj, name);
+    return typeof schedule === 'string' ? schedule : periodsFromMonthlySchedule(schedule);
+  }
+  if (!Array.isArray(obj.payPeriods)) return `"${name}" has an invalid pay schedule.`;
+  const periods: PayPeriod[] = [];
+  for (const raw of obj.payPeriods) {
+    if (typeof raw !== 'object' || raw === null) return `"${name}" has an invalid pay period.`;
+    const entry = raw as Record<string, unknown>;
+    const cadence = entry.cadence as PayCadence;
+    if (!CADENCES.includes(cadence)) return `"${name}" has a pay period with an invalid cadence.`;
+    if (!isISODate(entry.anchorISO)) return `"${name}" has a pay period with an invalid start date.`;
+    const endISO = readISODate(entry.endISO);
+    if (endISO !== null && endISO < entry.anchorISO) {
+      return `"${name}" has a pay period that ends before it starts.`;
+    }
+    if (!isCents(entry.perPaycheckCents)) return `"${name}" has a pay period with an invalid paycheck amount.`;
+    const payDays = entry.payDays ?? [];
+    if (!Array.isArray(payDays) || !payDays.every((d) => isInteger(d, 1, 31))) {
+      return `"${name}" has a pay period with invalid pay days.`;
+    }
+    if ((cadence === 'semimonthly' || cadence === 'monthly') && payDays.length !== (cadence === 'monthly' ? 1 : 2)) {
+      return `"${name}" has a pay period with the wrong number of pay days.`;
+    }
+    periods.push({
+      id: readId(entry),
+      label: typeof entry.label === 'string' ? entry.label.trim() : '',
+      cadence,
+      anchorISO: entry.anchorISO,
+      endISO,
+      payDays: [...(payDays as number[])].sort((a, b) => a - b),
+      perPaycheckCents: entry.perPaycheckCents,
+    });
+  }
+  return periods.sort((a, b) => a.anchorISO.localeCompare(b.anchorISO));
+}
+
+function sanitizePlanSettings(raw: unknown): PlanSettings | string {
+  const defaults = defaultPlanSettings();
+  if (raw === undefined || raw === null) return defaults;
+  if (typeof raw !== 'object') return 'Backup has invalid plan settings.';
+  const obj = raw as Record<string, unknown>;
+  const read = (key: keyof PlanSettings) => obj[key] ?? defaults[key];
+  const essentialsCushionCents = read('essentialsCushionCents');
+  const autopayCushionCents = read('autopayCushionCents');
+  const personalCushionCents = read('personalCushionCents');
+  if (!isCents(essentialsCushionCents) || !isCents(autopayCushionCents) || !isCents(personalCushionCents)) {
+    return 'Backup has an invalid cushion amount.';
+  }
+  const smoothing = read('smoothing');
+  if (smoothing !== 'top-up' && smoothing !== 'raise') return 'Backup has an invalid plan smoothing setting.';
+  return { essentialsCushionCents, autopayCushionCents, personalCushionCents, smoothing };
+}
+
+function sanitizeConfirmedPlan(raw: unknown, personIds: Set<string>): ConfirmedPlan | null | string {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object') return 'Backup has an invalid confirmed plan.';
+  const obj = raw as Record<string, unknown>;
+  if (!isISODate(obj.confirmedISO)) return 'Backup has a confirmed plan with an invalid date.';
+  if (obj.smoothing !== 'top-up' && obj.smoothing !== 'raise') return 'Backup has a confirmed plan with invalid smoothing.';
+  if (!Array.isArray(obj.transfers)) return 'Backup has a confirmed plan with invalid transfers.';
+  const transfers: PersonTransfer[] = [];
+  for (const entry of obj.transfers) {
+    if (typeof entry !== 'object' || entry === null) return 'Backup has a confirmed plan with invalid transfers.';
+    const t = entry as Record<string, unknown>;
+    if (typeof t.personId !== 'string' || !personIds.has(t.personId)) continue;
+    if (!isCents(t.essentialsPerPaycheckCents) || !isCents(t.autopayPerPaycheckCents)) {
+      return 'Backup has a confirmed plan with an invalid transfer amount.';
+    }
+    transfers.push({
+      personId: t.personId,
+      essentialsPerPaycheckCents: t.essentialsPerPaycheckCents,
+      autopayPerPaycheckCents: t.autopayPerPaycheckCents,
+    });
+  }
+  return { confirmedISO: obj.confirmedISO, smoothing: obj.smoothing, transfers };
 }
 
 function sanitizeSchedule(obj: Record<string, unknown>, name: string): MonthlyIncome[] | string {
@@ -350,7 +438,7 @@ function migrateV1(dataObj: Record<string, unknown>, bills: Bill[]): ParseBackup
           {
             id: crypto.randomUUID(),
             name: 'Household',
-            schedule: legacySchedule({ essentialsPerPaycheckCents: weekly }),
+            payPeriods: periodsFromMonthlySchedule(legacySchedule({ essentialsPerPaycheckCents: weekly })),
             personalBalanceCents: 0,
           },
         ]
@@ -367,6 +455,8 @@ function migrateV1(dataObj: Record<string, unknown>, bills: Bill[]): ParseBackup
       autopayBalanceCents: 0,
       projectionStartISO: null,
       debtStrategy: 'suggested',
+      planSettings: defaultPlanSettings(),
+      confirmedPlan: null,
     },
   };
 }
@@ -453,6 +543,10 @@ export function parseBudgetData(raw: unknown): ParseBackupResult {
   if (debtStrategy !== 'suggested' && debtStrategy !== 'minimum') {
     return { ok: false, error: 'Backup has an invalid debt payment strategy.' };
   }
+  const planSettings = sanitizePlanSettings(dataObj.planSettings);
+  if (typeof planSettings === 'string') return { ok: false, error: planSettings };
+  const confirmedPlan = sanitizeConfirmedPlan(dataObj.confirmedPlan, personIds);
+  if (typeof confirmedPlan === 'string') return { ok: false, error: confirmedPlan };
   return {
     ok: true,
     data: {
@@ -466,6 +560,8 @@ export function parseBudgetData(raw: unknown): ParseBackupResult {
       autopayBalanceCents,
       projectionStartISO: projectionStartISO as string | null,
       debtStrategy,
+      planSettings,
+      confirmedPlan,
     },
   };
 }
