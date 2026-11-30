@@ -25,17 +25,8 @@ The profile chat uses the .NET API's retrieval-augmented generation (RAG) pipeli
 
 ### Algorithm Visualizer
 
-- Setup cards, playback controls, and comparison panels share the site's gilded stone frames and sapphire glow. Sorting/search bars, the A* grid, and AVL nodes use matching state colors; green, rose, and violet still distinguish completion, movement, and pivots.
+- Setup cards, playback controls, and comparison panels share the site's gilded stone frames and sapphire glow. Sorting/search bars, the A\* grid, and AVL nodes use matching state colors; green, rose, and violet still distinguish completion, movement, and pivots.
 - React and AVL colors come from `src/pages/algoviz/visualStyles.ts`. Keep the SDL palette in `cpp/algoviz/main.cpp` aligned when changing visualization state colors, and rebuild the tracked `public/wasm/algoviz.js` and `algoviz.wasm` outputs.
-
-### Budgetize workspace
-
-- Budgetize uses the shared gilded page heading and flush-left tools sidebar, starting directly below the navbar. **Views** contains the former tabs, with the current view highlighted; **Import / export** contains workbook/backup import, the spreadsheet template, JSON backup export, and spreadsheet export. Both groups use indented link-style actions with tooltips, and closing every group collapses the sidebar to an icon rail. On smaller screens it stacks above the workspace. Save, reload, undo/redo, and planning settings remain in the main workspace.
-- The assistant is available only to admins; the API checks the current account role on every request.
-- The assistant can analyze multiple CSV, XLSX, or text-based/scanned PDF statements for recurring bills. With consent, statement contents and the current budget are sent to OpenAI; statements are not saved by Budgetize. The configured model must support images for PDF analysis. Select up to 20 files totaling 30 MB, each no larger than 10 MB; PDF uploads are limited to 12 pages and 6 MB of rendered images, and tables to 100,000 characters. Review proposed amounts, dates, and new bills before applying; posting dates may differ from actual due dates.
-- **From Today** clears a custom plan start date and returns to the current month. The calendar's **Today** / **Start** button only changes the displayed month.
-- The bottom-right **Notifications** button opens a conversation-style feed for current funding warnings, extra debt-payment guidance, and session save/import/export notices. Its badge counts unread messages; errors are identified separately. Opening the feed marks the displayed messages read without removing active warnings. Operation notices can be dismissed, and signing out clears them.
-- Download names use `budgetize`; the internal `budgetize-me` JSON backup identifier is retained for compatibility with existing backups.
 
 ### yt-dlp Builder
 
@@ -45,31 +36,6 @@ The profile chat uses the .NET API's retrieval-augmented generation (RAG) pipeli
 - The official executable bundles Python and yt-dlp-ejs, so neither needs a separate install. For a Python-based installation instead, the walkthrough links Python and uses `py -m pip install -U "yt-dlp[default]"` to install yt-dlp with its matching EJS package. Best video formats may require merging; merged video uses MKV. Available source quality is never improved by selecting a higher bitrate or resolution.
 - Commands ignore local yt-dlp configuration, avoid overwriting existing downloads, and include video IDs in filenames. Playlist filenames also include the playlist index. An empty output folder uses the terminal's working directory; shell variables are quoted literally, so use an actual path.
 - The builder runs entirely in browser memory: no account, API request, URL upload, or persistence. Browsers cannot launch local yt-dlp processes without a separately installed companion application or extension; this app only generates commands. Download only content you have permission to save and follow the source site's terms.
-
-### Budgetize subscriptions
-
-- Edit data has separate Monthly bills and Subscriptions sections with the same payment and recurrence controls.
-- Subscriptions remain in the budget's `bills` array with `isSubscription: true`; existing bills without the flag stay in Monthly bills. Totals, projections, funding, and temporary changes treat both as bills.
-- Spreadsheet bill imports replace Monthly bills but keep subscriptions. JSON backups preserve the section assignment and restore the entire budget.
-- Deploy the backend bill DTO's `IsSubscription` field before the frontend so saving and reloading preserves the section assignment. No database migration is needed.
-
-### Budgetize undo and contribution locks
-
-- Undo/Redo reverses committed budget edits, including table fields, imports, removals, and accepted assistant proposals. A focused text-field edit is one undo step; adding/removing a pay month is one step for everyone. History holds up to 100 steps in this workspace session, survives Save, and resets on Reload. Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z work outside fields; focused fields retain native text undo.
-- In Edit data > People, lock auto-pay and essentials separately to editable fixed per-paycheck amounts. The exact amount lands every paycheck, including in four- and five-payday months. Zero is a valid lock; unlocking returns the person to proportional funding.
-- A partial starting month includes only remaining paydays. Months without that person's income entry receive no contribution. Earlier monthly-named locks retain the entered number as the per-paycheck amount.
-- Both minimum and flat deposit modes preserve locks and distribute remaining funding among unlocked people by gross income. Unlocked contributions never go below $0. All-locked shortfalls and excess funding produce warnings instead of changing locks.
-- Projection account tables keep every contributor's split visible, locked or unlocked; the weekly/daily balance table also shows each person's paycheck contributions separately from one-time income.
-- Backups, saved budgets, and spreadsheet exports include per-paycheck locks; re-importing income preserves locks for matching names. Deploy the backend `BudgetPersonDto` nullable per-paycheck fields before this frontend, then regenerate API types. No database migration is needed.
-
-### Budgetize personal planning
-
-- Personal planning includes a combined expense table and separate plans and weekly/daily balance projections for each person. Income is the paycheck remainder after auto-pay and essentials, using the selected deposit mode and contribution locks.
-- Expenses default to one-time; weekly, biweekly, monthly, quarterly, and annual schedules are supported, with an optional inclusive end date. Calendar recurrences keep the first charge's day, clamping to short months.
-- Combined expenses withdraw proportionally to each person's positive monthly paycheck remainder. Shares recalculate for each occurrence month and sum to the exact expense amount. Missing income for any person uses an equal split and flags it; all-zero or negative remainders also split equally.
-- Individual expenses withdraw only from their owner's personal account. Existing personal one-time expenses/deposits also appear in personal projections. These plans affect monthly totals, calendar entries, and personal balances, never shared-account funding.
-- Plans participate in Save/Reload, JSON backups, spreadsheet exports, and Undo/Redo. Removing a person removes their individual expenses; combined plans remain.
-- Deploy the backend `BudgetPersonalExpenseDto` and `BudgetDataDto.PersonalExpenses` changes before this frontend; older servers discard unknown fields. No database migration is required. Spreadsheet exports include plans; restore them with a JSON backup.
 
 ## Technical Stack
 
@@ -97,14 +63,14 @@ The profile chat uses the .NET API's retrieval-augmented generation (RAG) pipeli
 
 ### 3rd Party Services
 
-| Service        | Use                                                                                                                                                        |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Netlify        | Hosts the public frontend and serves the static SPA.                                                                                                       |
-| Render         | Hosts the public .NET API and managed PostgreSQL database, defined together in `jeemzu.api/render.yaml`. |
-| OpenAI         | Provides language models and text embeddings for AI features.                                                                                              |
-| Resend         | Delivers contact and account verification/recovery emails when configured.                                                                                 |
-| Google Fonts   | Serves the Cinzel and Caudex fonts used by the site.                                                                                                       |
-| GitHub Actions | Notifies the frontend repository when the backend changes so generated OpenAPI types can be updated. Render performs the backend build and deployment.     |
+| Service        | Use                                                                                                                                                    |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Netlify        | Hosts the public frontend and serves the static SPA.                                                                                                   |
+| Render         | Hosts the public .NET API and managed PostgreSQL database, defined together in `jeemzu.api/render.yaml`.                                               |
+| OpenAI         | Provides language models and text embeddings for AI features.                                                                                          |
+| Resend         | Delivers contact and account verification/recovery emails when configured.                                                                             |
+| Google Fonts   | Serves the Cinzel and Caudex fonts used by the site.                                                                                                   |
+| GitHub Actions | Notifies the frontend repository when the backend changes so generated OpenAPI types can be updated. Render performs the backend build and deployment. |
 
 ## Local Development
 
