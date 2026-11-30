@@ -120,7 +120,7 @@ npm run dev
 
 Use `npm ci` for a clean, lockfile-based install (including CI); it removes and reinstalls `node_modules`. For day-to-day development, reuse the existing install and run `npm install` when dependencies change.
 
-Vite serves the frontend at `http://localhost:5173`. The API base URL can be set with `VITE_API_URL`; it defaults to `http://localhost:5050/api`.
+Vite serves the frontend at `http://localhost:5173`. The dev server pins API requests to `http://localhost:5050/api` and the realtime URL to `ws://localhost:5290`, ignoring inherited service URL overrides so local development cannot accidentally target production. Production builds and previews continue to use `VITE_API_URL` and `VITE_GAMES_REALTIME_URL` from their environment.
 
 ### Level Editor MCP
 
