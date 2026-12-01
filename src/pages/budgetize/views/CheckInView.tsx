@@ -27,7 +27,7 @@ export function CheckInView({ data, status, todayISO, isAuthenticated, onRecord,
   const drift = useMemo(() => latest?.driftCents ?? null, [latest]);
   const read = (key: string) => parseMoney(values[key]);
 
-  const record = (event: FormEvent) => {
+  const record = async (event: FormEvent) => {
     event.preventDefault();
     if (!forecast) return;
     const essentials = read("essentials");

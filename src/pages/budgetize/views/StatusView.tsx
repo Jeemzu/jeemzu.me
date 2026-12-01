@@ -4,7 +4,6 @@ import type { PlanStatus } from "../lib/planStatus";
 import { buildBankSetup } from "../lib/bankSetup";
 import { formatISODay } from "../lib/dates";
 import { formatMoney } from "../lib/money";
-import { formatISODay } from "../lib/dates";
 import { statusActions, type ActionTarget } from "../lib/statusView";
 import { BankSetupCard } from "../components/BankSetupCard";
 
