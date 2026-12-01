@@ -7,7 +7,6 @@ export default defineConfig(({ command, isPreview }) => ({
   plugins: [react()],
   define: command === 'serve' && !isPreview ? {
     'import.meta.env.VITE_API_URL': JSON.stringify('http://localhost:5050/api'),
-    'import.meta.env.VITE_GAMES_REALTIME_URL': JSON.stringify('ws://localhost:5290'),
   } : {},
   test: {
     environment: 'node',

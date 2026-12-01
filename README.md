@@ -21,7 +21,7 @@ Browser
               └── OpenAI: chat completions and embeddings
 ```
 
-The profile chat uses the .NET API's retrieval-augmented generation (RAG) pipeline. Budgetize uses a native .NET router/analyst/planner workflow; all AI features use the same server-side OpenAI key. The browser sends its authoritative forecast and still previews and explicitly applies every proposal.
+The profile chat uses the .NET API's retrieval-augmented generation (RAG) pipeline. Budgetize uses a native .NET router/analyst/planner workflow with its own server-side OpenAI key. The browser sends its authoritative forecast and still previews and explicitly applies every proposal.
 
 ### Algorithm Visualizer
 
@@ -52,7 +52,7 @@ The profile chat uses the .NET API's retrieval-augmented generation (RAG) pipeli
 - ASP.NET Core 8 provides the public REST API for accounts, authentication, profiles, budgets, contact requests, and profile chat.
 - Entity Framework Core 8 with Npgsql connects to PostgreSQL 16. The `pgvector` extension stores and searches knowledge embeddings.
 - JWT access tokens and httpOnly refresh cookies support authentication; Resend handles account email and contact delivery.
-- The .NET API also hosts the Budgetize assistant workflow through Semantic Kernel, using the same OpenAI API key as profile chat and embeddings.
+- The .NET API also hosts the Budgetize assistant workflow through Semantic Kernel, using a separately configured OpenAI API key from profile chat and embeddings.
 - The API container and PostgreSQL are deployed from the [`jeemzu.api` repository](https://github.com/Jeemzu/jeemzu.api) through Render.
 
 ### AI
@@ -87,7 +87,7 @@ npm run dev
 
 Use `npm ci` for a clean, lockfile-based install (including CI); it removes and reinstalls `node_modules`. For day-to-day development, reuse the existing install and run `npm install` when dependencies change.
 
-Vite serves the frontend at `http://localhost:5173`. The dev server pins API requests to `http://localhost:5050/api` and the realtime URL to `ws://localhost:5290`, ignoring inherited service URL overrides so local development cannot accidentally target production. Production builds and previews continue to use `VITE_API_URL` and `VITE_GAMES_REALTIME_URL` from their environment.
+Vite serves the frontend at `http://localhost:5173`. The dev server pins API requests to `http://localhost:5050/api`, ignoring inherited API URL overrides so local development cannot accidentally target production. Production builds and previews use `VITE_API_URL` from their environment.
 
 ### Level Editor MCP
 
