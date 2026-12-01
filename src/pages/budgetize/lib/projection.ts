@@ -177,7 +177,7 @@ export function computeDailyForecast(
       shares.cents.forEach((amountCents, i) => {
         if (amountCents === 0) return;
         day.outflows.push({
-          kind: 'personal-expense', name: expense.name, amountCents,
+          kind: 'personal-expense', targetId: expense.id, name: expense.name, amountCents,
           dateISO: toISODate(d), source: 'personal', personId: data.people[i].id,
           personalExpenseScope: expense.personId === null ? 'combined' : 'individual',
         });

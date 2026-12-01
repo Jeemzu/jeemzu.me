@@ -5,11 +5,14 @@ import type {
   DebtAccount,
   DebtPaymentStrategy,
   ImportedPerson,
+  LifeEvent,
+  MonthlyCheckIn,
   OneOffEvent,
   PersonalExpense,
   PersonIncome,
   PlanSettings,
   ScheduleOverride,
+  SetupReview,
 } from '../types';
 import { emptyBudget } from '../types';
 import { mergePayPeriods } from '../lib/paySchedule';
@@ -48,8 +51,14 @@ export type Action =
   | { type: 'add-personal-expense'; expense: PersonalExpense }
   | { type: 'update-personal-expense'; id: string; patch: Partial<Omit<PersonalExpense, 'id'>> }
   | { type: 'remove-personal-expense'; id: string }
-  /** Assistant-proposed changes the user reviewed and accepted. */
-  | { type: 'apply-proposal'; ops: BudgetOp[] }
+  /** Assistant-proposed changes the user reviewed and accepted; setup proposals also record their replay result. */
+  | { type: 'apply-proposal'; ops: BudgetOp[]; setupReview?: SetupReview }
+  | { type: 'add-life-events'; events: LifeEvent[] }
+  | { type: 'update-life-event'; id: string; patch: Partial<Omit<LifeEvent, 'id'>> }
+  | { type: 'remove-life-event'; id: string }
+  | { type: 'set-setup-review'; review: SetupReview | null }
+  | { type: 'record-monthly-check-in'; checkIn: MonthlyCheckIn }
+  | { type: 'set-action-alerts'; enabled: boolean; enabledOnISO: string | null }
   | { type: 'set-essentials-balance'; cents: number }
   | { type: 'set-autopay-balance'; cents: number }
   | { type: 'set-projection-start'; iso: string | null }
@@ -95,6 +104,10 @@ function withoutOverridesFor(
   targetId: string,
 ): ScheduleOverride[] {
   return overrides.filter((o) => !(o.targetKind === targetKind && o.targetId === targetId));
+}
+
+function sortEvents(events: LifeEvent[]): LifeEvent[] {
+  return [...events].sort((a, b) => a.dateISO.localeCompare(b.dateISO));
 }
 
 export function budgetReducer(state: AppState, action: Action): AppState {
@@ -160,6 +173,7 @@ export function budgetReducer(state: AppState, action: Action): AppState {
           people: state.data.people.filter((p) => p.id !== action.id),
           oneOffs: state.data.oneOffs.filter((e) => e.personId !== action.id),
           personalExpenses: state.data.personalExpenses?.filter((e) => e.personId !== action.id),
+          lifeEvents: state.data.lifeEvents?.map((e) => (e.personId === action.id ? { ...e, personId: null } : e)),
           confirmedPlan: state.data.confirmedPlan && {
             ...state.data.confirmedPlan,
             transfers: state.data.confirmedPlan.transfers.filter((t) => t.personId !== action.id),
@@ -218,8 +232,52 @@ export function budgetReducer(state: AppState, action: Action): AppState {
         data: { ...state.data, oneOffs: state.data.oneOffs.filter((e) => e.id !== action.id) },
         dirty: true,
       };
-    case 'apply-proposal':
-      return { data: applyProposal(state.data, action.ops), dirty: true };
+    case 'apply-proposal': {
+      const data = applyProposal(state.data, action.ops);
+      return { data: action.setupReview ? { ...data, setupReview: action.setupReview } : data, dirty: true };
+    }
+    case 'add-life-events':
+      return {
+        data: { ...state.data, lifeEvents: sortEvents([...(state.data.lifeEvents ?? []), ...action.events]) },
+        dirty: true,
+      };
+    case 'update-life-event':
+      return {
+        data: { ...state.data, lifeEvents: sortEvents((state.data.lifeEvents ?? []).map((e) =>
+          e.id === action.id ? { ...e, ...action.patch } : e)) },
+        dirty: true,
+      };
+    case 'remove-life-event':
+      return {
+        data: { ...state.data, lifeEvents: (state.data.lifeEvents ?? []).filter((e) => e.id !== action.id) },
+        dirty: true,
+      };
+    case 'set-setup-review':
+      return { data: { ...state.data, setupReview: action.review }, dirty: true };
+    case 'record-monthly-check-in':
+      return {
+        data: {
+          ...state.data,
+          essentialsBalanceCents: action.checkIn.essentialsBalanceCents,
+          autopayBalanceCents: action.checkIn.autopayBalanceCents,
+          people: state.data.people.map((person) => {
+            const recorded = action.checkIn.people.find((entry) => entry.personId === person.id);
+            return recorded ? { ...person, personalBalanceCents: recorded.actualBalanceCents } : person;
+          }),
+          projectionStartISO: action.checkIn.checkedISO,
+          checkIns: [...(state.data.checkIns ?? []), action.checkIn].slice(-60),
+        },
+        dirty: true,
+      };
+    case 'set-action-alerts':
+      return {
+        data: {
+          ...state.data,
+          actionAlertsEnabled: action.enabled,
+          actionAlertsEnabledOnISO: action.enabled ? (state.data.actionAlertsEnabledOnISO ?? action.enabledOnISO) : null,
+        },
+        dirty: true,
+      };
     case 'add-personal-expense':
       return {
         data: { ...state.data, personalExpenses: [...(state.data.personalExpenses ?? []), action.expense] },
@@ -270,6 +328,8 @@ export function budgetReducer(state: AppState, action: Action): AppState {
           ),
           oneOffs: state.data.oneOffs.filter((e) => e.personId === null || personIds.has(e.personId)),
           personalExpenses: state.data.personalExpenses?.filter((e) => e.personId === null || personIds.has(e.personId)),
+          lifeEvents: state.data.lifeEvents?.map((e) =>
+            e.personId === null || personIds.has(e.personId) ? e : { ...e, personId: null }),
         },
         dirty: true,
       };

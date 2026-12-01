@@ -1,16 +1,11 @@
 import type { BudgetData } from '../types';
 import { formatMoney } from './money';
 import type { PlanStatus } from './planStatus';
-import { parseISODate } from './recurrence';
+import { formatISODay as day } from './dates';
 
 export interface FundingWarning {
   severity: 'error' | 'warn';
   message: string;
-}
-
-function day(iso: string): string {
-  const date = parseISODate(iso);
-  return date ? new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).format(date) : iso;
 }
 
 /**

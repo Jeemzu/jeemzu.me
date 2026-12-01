@@ -55,6 +55,40 @@ describe('budgetReducer persistence actions', () => {
 });
 
 describe('budgetReducer settings actions', () => {
+  it('records a check-in as the new balance baseline and preserves the comparison', () => {
+    const person = paidPerson('Alex', 2026, 100_00);
+    const state = budgetReducer({
+      data: { ...emptyBudget(), people: [person] },
+      dirty: false,
+    }, {
+      type: 'record-monthly-check-in',
+      checkIn: {
+        id: 'check-1',
+        checkedISO: '2026-01-15',
+        essentialsBalanceCents: 20_000,
+        autopayBalanceCents: 10_000,
+        forecastEssentialsBalanceCents: 21_000,
+        forecastAutopayBalanceCents: 9_000,
+        people: [{
+          personId: person.id,
+          personName: 'Alex',
+          actualBalanceCents: 50_00,
+          forecastBalanceCents: 60_00,
+        }],
+        driftCents: 30_00,
+      },
+    });
+
+    expect(state.data).toMatchObject({
+      essentialsBalanceCents: 20_000,
+      autopayBalanceCents: 10_000,
+      projectionStartISO: '2026-01-15',
+      checkIns: [{ id: 'check-1', driftCents: 30_00 }],
+      people: [{ personalBalanceCents: 50_00 }],
+    });
+    expect(state.dirty).toBe(true);
+  });
+
   it('preserves contribution locks when re-importing income for an existing person', () => {
     const person = paidPerson('Alex', 2026, 100, {
       autopayLockedPerPaycheckCents: 0, essentialsLockedPerPaycheckCents: 12345,

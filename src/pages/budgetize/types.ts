@@ -20,6 +20,8 @@ export interface Bill extends Recurrence {
   name: string;
   /** Display in the Subscriptions section; omitted on older bills. Billing behavior is unchanged. */
   isSubscription?: boolean;
+  /** Lowercase grouping like "rent" or "internet"; only one bill per category may be active at once unless confirmed. */
+  category?: string | null;
   amountCents: number;
   /** Calendar day 1-31; days beyond a month's end land on its last day. Ignored for weekly and biweekly. */
   dueDay: number;
@@ -153,6 +155,61 @@ export interface BudgetData {
   planSettings: PlanSettings;
   /** Transfers actually set up at the bank; null until the user confirms a plan. */
   confirmedPlan: ConfirmedPlan | null;
+  /** Dated life changes that explain statement history. Absent in older budgets. */
+  lifeEvents?: LifeEvent[];
+  /** Outcome of the last statement history replay; null when setup never came from statements. */
+  setupReview?: SetupReview | null;
+  /** Saved monthly actual-vs-forecast balance checks. */
+  checkIns?: MonthlyCheckIn[];
+  /** Action-only email alerts; disabled until explicitly enabled. */
+  actionAlertsEnabled?: boolean;
+  actionAlertsEnabledOnISO?: string | null;
+}
+
+export type LifeEventKind =
+  | 'job_start'
+  | 'job_end'
+  | 'move'
+  | 'bill_start'
+  | 'bill_end'
+  | 'income_change'
+  | 'other';
+
+export interface LifeEvent {
+  id: string;
+  dateISO: string;
+  kind: LifeEventKind;
+  note: string;
+  personId: string | null;
+}
+
+/**
+ * 'pending' means the replayed setup missed recent statements and the user has
+ * not accepted the difference yet; the fixed plan is not trusted until it is
+ * 'passed' or 'accepted'.
+ */
+export interface SetupReview {
+  state: 'pending' | 'passed' | 'accepted';
+  checkedISO: string;
+  driftCents: number;
+}
+
+export interface CheckInPersonBalance {
+  personId: string;
+  personName: string;
+  actualBalanceCents: number;
+  forecastBalanceCents: number;
+}
+
+export interface MonthlyCheckIn {
+  id: string;
+  checkedISO: string;
+  essentialsBalanceCents: number;
+  autopayBalanceCents: number;
+  forecastEssentialsBalanceCents: number;
+  forecastAutopayBalanceCents: number;
+  people: CheckInPersonBalance[];
+  driftCents: number;
 }
 
 /**
@@ -237,6 +294,11 @@ export function emptyBudget(): BudgetData {
     debtStrategy: 'suggested',
     planSettings: defaultPlanSettings(),
     confirmedPlan: null,
+    lifeEvents: [],
+    setupReview: null,
+    checkIns: [],
+    actionAlertsEnabled: false,
+    actionAlertsEnabledOnISO: null,
   };
 }
 

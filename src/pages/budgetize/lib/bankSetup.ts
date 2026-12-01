@@ -3,7 +3,7 @@ import { formatMoney } from './money';
 import { activePeriod, CADENCE_LABELS, paycheckOn } from './paySchedule';
 import type { PlanAction } from './planStatus';
 import { addDays } from './paydays';
-import { parseISODate } from './recurrence';
+import { formatISODay as formatDay } from './dates';
 
 export interface DepositSplit {
   personId: string;
@@ -37,11 +37,6 @@ function typicalPaycheck(data: BudgetData, personIndex: number, start: Date): nu
     if (cents !== null && cents > 0) return cents;
   }
   return null;
-}
-
-function formatDay(iso: string): string {
-  const date = parseISODate(iso);
-  return date ? new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).format(date) : iso;
 }
 
 /**

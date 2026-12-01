@@ -29,7 +29,9 @@ export type PlanAction =
   }
   | { kind: 'top-up'; account: AccountSource; amountCents: number; byISO: string }
   | { kind: 'personal-gap'; personId: string; shortCents: number; dateISO: string }
-  | { kind: 'add-pay'; personId: string; fromISO: string };
+  | { kind: 'add-pay'; personId: string; fromISO: string }
+  /** Setup from statements missed recent history; the plan isn't trusted until accepted. */
+  | { kind: 'review-setup'; driftCents: number };
 
 export interface SafeToSpend {
   personId: string;
@@ -148,6 +150,9 @@ export function computePlanStatus(
   ];
 
   const actions: PlanAction[] = [];
+  if (data.setupReview?.state === 'pending') {
+    actions.push({ kind: 'review-setup', driftCents: data.setupReview.driftCents });
+  }
   if (!data.confirmedPlan) {
     actions.push({ kind: 'confirm-plan' });
     for (const a of billAccounts) {

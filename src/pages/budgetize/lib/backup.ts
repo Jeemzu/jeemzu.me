@@ -4,6 +4,9 @@ import type {
   BudgetData,
   DebtAccount,
   ConfirmedPlan,
+  MonthlyCheckIn,
+  LifeEvent,
+  LifeEventKind,
   MonthlyIncome,
   OneOffEvent,
   PayCadence,
@@ -15,13 +18,14 @@ import type {
   Recurrence,
   RecurrenceFrequency,
   ScheduleOverride,
+  SetupReview,
 } from '../types';
 import { compareMonthlyIncome, defaultPlanSettings, monthlyRecurrence } from '../types';
 import { getPaydays } from './paydays';
 import { periodsFromMonthlySchedule } from './paySchedule';
 import { parseISODate } from './recurrence';
 
-export const BACKUP_VERSION = 10;
+export const BACKUP_VERSION = 12;
 const APP_ID = 'budgetize-me';
 
 export interface BackupFile {
@@ -118,10 +122,13 @@ function sanitizeBill(raw: unknown, index: number): Bill | string {
   if (obj.isSubscription !== undefined && typeof obj.isSubscription !== 'boolean') {
     return `Bill "${name}" has an invalid subscription flag.`;
   }
+  const category = readCategory(obj.category);
+  if (category === undefined) return `Bill "${name}" has an invalid category.`;
   return {
     id: readId(obj),
     name,
     ...(obj.isSubscription === undefined ? {} : { isSubscription: obj.isSubscription }),
+    ...(category === null ? {} : { category }),
     amountCents: obj.amountCents,
     dueDay,
     paidFrom: readPaidFrom(obj.paidFrom, 'shared'),
@@ -322,6 +329,97 @@ function sanitizePayPeriods(obj: Record<string, unknown>, name: string): PayPeri
     });
   }
   return periods.sort((a, b) => a.anchorISO.localeCompare(b.anchorISO));
+}
+
+export const CATEGORY_PATTERN = /^[a-z][a-z0-9 &/-]{0,59}$/;
+
+/** Null when absent; undefined when present but malformed. */
+function readCategory(value: unknown): string | null | undefined {
+  if (value === undefined || value === null || value === '') return null;
+  return typeof value === 'string' && CATEGORY_PATTERN.test(value) ? value : undefined;
+}
+
+const LIFE_EVENT_KINDS: LifeEventKind[] = [
+  'job_start', 'job_end', 'move', 'bill_start', 'bill_end', 'income_change', 'other',
+];
+
+function sanitizeLifeEvent(raw: unknown, index: number): LifeEvent | string {
+  if (typeof raw !== 'object' || raw === null) return `Life event #${index + 1} is not an object.`;
+  const obj = raw as Record<string, unknown>;
+  if (!isISODate(obj.dateISO) || parseISODate(obj.dateISO) === null) {
+    return `Life event #${index + 1} has an invalid date.`;
+  }
+  if (typeof obj.kind !== 'string' || !LIFE_EVENT_KINDS.includes(obj.kind as LifeEventKind)) {
+    return `Life event #${index + 1} has an unknown kind.`;
+  }
+  const note = typeof obj.note === 'string' ? obj.note.trim() : '';
+  if (!note || note.length > 500) return `Life event #${index + 1} needs a note of 1-500 characters.`;
+  return {
+    id: readId(obj),
+    dateISO: obj.dateISO,
+    kind: obj.kind as LifeEventKind,
+    note,
+    personId: typeof obj.personId === 'string' && obj.personId ? obj.personId : null,
+  };
+}
+
+function sanitizeSetupReview(raw: unknown): SetupReview | null | string {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object') return 'Backup has an invalid setup review.';
+  const obj = raw as Record<string, unknown>;
+  if (obj.state !== 'pending' && obj.state !== 'passed' && obj.state !== 'accepted') {
+    return 'Backup has an invalid setup review state.';
+  }
+  if (!isISODate(obj.checkedISO) || !isCents(obj.driftCents)) return 'Backup has an invalid setup review.';
+  return { state: obj.state, checkedISO: obj.checkedISO, driftCents: obj.driftCents };
+}
+
+function sanitizeCheckIn(raw: unknown, index: number): MonthlyCheckIn | string {
+  if (typeof raw !== 'object' || raw === null) return `Check-in #${index + 1} is not an object.`;
+  const obj = raw as Record<string, unknown>;
+  if (!isISODate(obj.checkedISO) || parseISODate(obj.checkedISO) === null) {
+    return `Check-in #${index + 1} has an invalid date.`;
+  }
+  const balanceFields = [
+    'essentialsBalanceCents',
+    'autopayBalanceCents',
+    'forecastEssentialsBalanceCents',
+    'forecastAutopayBalanceCents',
+  ] as const;
+  if (balanceFields.some((field) => !isSignedCents(obj[field]))) {
+    return `Check-in #${index + 1} has an invalid account balance.`;
+  }
+  if (!isCents(obj.driftCents) || !Array.isArray(obj.people)) {
+    return `Check-in #${index + 1} has invalid comparison data.`;
+  }
+  const people: MonthlyCheckIn['people'] = [];
+  for (const rawPerson of obj.people) {
+    if (typeof rawPerson !== 'object' || rawPerson === null) {
+      return `Check-in #${index + 1} has an invalid person balance.`;
+    }
+    const person = rawPerson as Record<string, unknown>;
+    if (typeof person.personId !== 'string' || !person.personId ||
+      typeof person.personName !== 'string' || !person.personName.trim() ||
+      !isSignedCents(person.actualBalanceCents) || !isSignedCents(person.forecastBalanceCents)) {
+      return `Check-in #${index + 1} has an invalid person balance.`;
+    }
+    people.push({
+      personId: person.personId,
+      personName: person.personName.trim(),
+      actualBalanceCents: person.actualBalanceCents,
+      forecastBalanceCents: person.forecastBalanceCents,
+    });
+  }
+  return {
+    id: readId(obj),
+    checkedISO: obj.checkedISO,
+    essentialsBalanceCents: obj.essentialsBalanceCents as number,
+    autopayBalanceCents: obj.autopayBalanceCents as number,
+    forecastEssentialsBalanceCents: obj.forecastEssentialsBalanceCents as number,
+    forecastAutopayBalanceCents: obj.forecastAutopayBalanceCents as number,
+    people,
+    driftCents: obj.driftCents,
+  };
 }
 
 function sanitizePlanSettings(raw: unknown): PlanSettings | string {
@@ -526,6 +624,23 @@ export function parseBudgetData(raw: unknown): ParseBackupResult {
   if (strayEvent) {
     return { ok: false, error: `"${strayEvent.name}" points at a person who no longer exists.` };
   }
+  const lifeEventList = sanitizeList(dataObj.lifeEvents, 'life events', sanitizeLifeEvent);
+  if (typeof lifeEventList === 'string') return { ok: false, error: lifeEventList };
+  // A removed person leaves the event as household-wide rather than failing the load.
+  const lifeEvents = lifeEventList
+    .map((event) => (event.personId && !personIds.has(event.personId) ? { ...event, personId: null } : event))
+    .sort((a, b) => a.dateISO.localeCompare(b.dateISO));
+  const setupReview = sanitizeSetupReview(dataObj.setupReview);
+  if (typeof setupReview === 'string') return { ok: false, error: setupReview };
+  const checkIns = sanitizeList(dataObj.checkIns ?? [], 'check-ins', sanitizeCheckIn);
+  if (typeof checkIns === 'string') return { ok: false, error: checkIns };
+  const actionAlertsEnabled = dataObj.actionAlertsEnabled ?? false;
+  if (typeof actionAlertsEnabled !== 'boolean') return { ok: false, error: 'Backup has an invalid alert preference.' };
+  const actionAlertsEnabledOnISO = dataObj.actionAlertsEnabledOnISO ?? null;
+  if (actionAlertsEnabledOnISO !== null &&
+    (!isISODate(actionAlertsEnabledOnISO) || parseISODate(actionAlertsEnabledOnISO) === null)) {
+    return { ok: false, error: 'Backup has an invalid alert start date.' };
+  }
 
   const essentialsBalanceCents = dataObj.essentialsBalanceCents ?? 0;
   if (!isSignedCents(essentialsBalanceCents)) {
@@ -562,6 +677,11 @@ export function parseBudgetData(raw: unknown): ParseBackupResult {
       debtStrategy,
       planSettings,
       confirmedPlan,
+      lifeEvents,
+      setupReview,
+      checkIns,
+      actionAlertsEnabled,
+      actionAlertsEnabledOnISO: actionAlertsEnabledOnISO as string | null,
     },
   };
 }
